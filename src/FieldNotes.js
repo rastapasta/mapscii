@@ -10,7 +10,8 @@ class FieldNotes {
     this.file = file;
   }
 
-  // All notes: [{id, lat, lon, title, text, tags, photo, created, updated}]
+  // All notes: [{id, lat, lon, title, text, tags, photo, audio (a voice recording, a data URL), files (attachments
+  // kept elsewhere, e.g. the phone app's storage: [{id, name, type, size}]), created, updated}]
   list() {
     let data;
     try {
@@ -30,7 +31,7 @@ class FieldNotes {
   }
 
   // Adds a note; returns it
-  add({lat, lon, title, text = '', tags = [], photo = null}) {
+  add({lat, lon, title, text = '', tags = [], photo = null, audio = null, files = []}) {
     checkPosition(lat, lon);
     if (!title || !String(title).trim()) {
       throw new Error('a note needs a title');
@@ -38,7 +39,7 @@ class FieldNotes {
     const now = new Date().toISOString();
     const note = {
       id: newId(), lat: +(+lat).toFixed(6), lon: +(+lon).toFixed(6),
-      title: oneLine(title), text: String(text), tags: cleanTags(tags), photo: photo || null,
+      title: oneLine(title), text: String(text), tags: cleanTags(tags), photo: photo || null, audio: audio || null, files: cleanFiles(files),
       created: now, updated: now,
     };
     this._write(this.list().concat(note));
@@ -52,9 +53,9 @@ class FieldNotes {
     if (changes.lat !== undefined || changes.lon !== undefined) {
       checkPosition(changes.lat !== undefined ? changes.lat : note.lat, changes.lon !== undefined ? changes.lon : note.lon);
     }
-    for (const field of ['lat', 'lon', 'title', 'text', 'tags', 'photo']) {
+    for (const field of ['lat', 'lon', 'title', 'text', 'tags', 'photo', 'audio', 'files']) {
       if (changes[field] !== undefined) {
-        note[field] = field === 'tags' ? cleanTags(changes.tags) : field === 'title' ? oneLine(changes.title) :
+        note[field] = field === 'tags' ? cleanTags(changes.tags) : field === 'files' ? cleanFiles(changes.files) : field === 'title' ? oneLine(changes.title) :
           field === 'lat' || field === 'lon' ? +(+changes[field]).toFixed(6) : changes[field];
       }
     }
@@ -130,7 +131,7 @@ class FieldNotes {
         id: note.id,
         geometry: {type: 'Point', coordinates: [note.lon, note.lat]},
         properties: {
-          title: note.title, text: note.text, tags: note.tags, photo: note.photo,
+          title: note.title, text: note.text, tags: note.tags, photo: note.photo, audio: note.audio || null, files: note.files && note.files.length ? note.files : undefined,
           created: note.created, updated: note.updated,
         },
       })),
@@ -159,6 +160,8 @@ class FieldNotes {
         text: String(p.text || p.description || ''),
         tags: cleanTags(Array.isArray(p.tags) ? p.tags : typeof p.tags === 'string' ? p.tags.split(',') : []),
         photo: p.photo || null,
+        audio: typeof p.audio === 'string' ? p.audio : null,
+        files: cleanFiles(p.files),
         created: p.created || null,
         updated: p.updated || p.created || null,
       });
@@ -217,6 +220,13 @@ function oneLine(text) {
 // Tags in lower case, without duplicates or empty ones
 function cleanTags(tags) {
   return [...new Set(tags.map((tag) => oneLine(tag).toLowerCase()).filter(Boolean))];
+}
+
+// Attachments as kept with a note: [{id, name, type, size}] (the files themselves are kept elsewhere)
+function cleanFiles(files) {
+  return (Array.isArray(files) ? files : []).filter((f) => f && typeof f.id === 'string' && f.id).slice(0, 50).map((f) => ({
+    id: f.id.slice(0, 64), name: oneLine(f.name || 'file').slice(0, 120), type: String(f.type || '').slice(0, 80), size: Number(f.size) || 0,
+  }));
 }
 
 module.exports = FieldNotes;

@@ -207,6 +207,12 @@ class Layer {
     return null;
   }
 
+  // The full report, for a page or a card: [[label, text]] (the footer, unless the layer has more to say)
+  details() {
+    const text = this.footer();
+    return text ? [['', text]] : [];
+  }
+
   // Search results: [{name, kind, lat, lon, zoom}]
   search() {
     return [];

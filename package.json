@@ -7,6 +7,7 @@
     "lint": "eslint src tools scripts main.js app/src app/sw.js",
     "app:build": "node scripts/build-app.js",
     "app:serve": "node scripts/build-app.js && node scripts/serve-app.js",
+    "app:site": "node scripts/build-app.js --site",
     "start": "node main",
     "test": "jest"
   },
@@ -22,7 +23,8 @@
     "mapscii-codes": "./tools/address-codes/codes.js",
     "mapscii-sms": "./tools/sms-gateway/gateway.js",
     "mapscii-fleet": "./tools/fleet/fleet.js",
-    "mapscii-route": "./tools/routing/route.js"
+    "mapscii-route": "./tools/routing/route.js",
+    "mapscii-edits": "./tools/map-edits/edits.js"
   },
   "engines": {
     "node": ">=16"

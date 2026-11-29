@@ -15,6 +15,11 @@ const DataMeter = require('./DataMeter');
 const PlaceIndex = require('./PlaceIndex');
 const SavedPlaces = require('./SavedPlaces');
 const FieldNotes = require('./FieldNotes');
+const Reports = require('./Reports');
+const MapEdits = require('./MapEdits');
+const Trip = require('./Trip');
+const Share = require('./Share');
+const Graphics = require('./Graphics');
 const GpsFeed = require('./GpsFeed');
 const Gpx = require('./Gpx');
 const PlusCode = require('./PlusCode');
@@ -23,6 +28,8 @@ const {LayerManager} = require('./layers/LayerManager');
 const Navigator = require('./Navigator');
 const Guidance = require('./Guidance');
 const Voice = require('./Voice');
+const Phrases = require('./Phrases');
+const Recordings = require('./Recordings');
 const utils = require('./utils');
 let config = require('./config');
 
@@ -79,12 +86,20 @@ class Mapscii {
     // the map works while the tile source is still being looked up
     const ready = this._initTileSource();
     this._initLayers();
+    // can the terminal show images? (asked before keys are read: its answer comes as input)
+    this.graphics = null;
+    if (!config.headless && config.graphics !== 'off') {
+      const found = await Graphics.detect(config.input, config.output, Object.assign({}, process.env, config.graphics && config.graphics !== 'auto' ? {MAPSCII_GRAPHICS: config.graphics} : {}));
+      if (found.protocol) this.graphics = found;
+    }
     if (!config.headless) {
       this._initKeyboard();
       this._initMouse();
       process.on('exit', () => config.output.write('\x1B[0m\n'));
     }
     this._initRenderer();
+    this.renderer.graphics = this.graphics;
+    if (!config.headless) process.on('exit', () => this.graphics && config.output.write(Graphics.clear(this.graphics.protocol)));
     let welcome = 'Welcome to MapSCII! Use your cursors to navigate, a/z to zoom, g to go to coordinates, q to quit.';
     if (config.overlaySummary) {
       welcome = config.overlaySummary;
@@ -124,7 +139,13 @@ class Mapscii {
     const ready = this.tileSource.init(config.source);
     this.placeIndex = null;
     this.savedPlaces = config.savedPlacesFile ? new SavedPlaces(config.savedPlacesFile) : null;
+    this.recentPlaces = config.recentPlacesFile ? new SavedPlaces(config.recentPlacesFile) : null;
     this.fieldNotes = config.notesFile ? new FieldNotes(config.notesFile) : null;
+    this.reports = config.reportsFile ? new Reports(config.reportsFile) : null;
+    this.mapEdits = config.editsFile ? new MapEdits(config.editsFile) : null;
+    // a route of --route: {result (with its alternatives), places}, and which of its ways is shown
+    this.plan = config.routePlan || null;
+    this.planChoice = 0;
     this.notesSeen = null;
     this.fleet = null;
     if (config.fleetUrl) {
@@ -160,7 +181,76 @@ class Mapscii {
       }
       this._draw();
     };
+    // the map sources by URL (the other one is opened when a place has few details in this one)
+    this.sources = new Map([[this.tileSource.source, this.tileSource]]);
+    this.sparseTried = new Map();
     return ready;
+  }
+
+  // The other of the two map sources (mapscii.me and OpenFreeMap) for one in use, or null for other sources
+  // (a map pack, another tile server: chosen on purpose, never switched)
+  _otherSource(source) {
+    if (/mapscii\.me/.test(source)) return config.sources.openfreemap;
+    if (/openfreemap/.test(source)) return config.sources.mapscii;
+    return null;
+  }
+
+  // Draws with another map source from now on, opening it the first time
+  _useSource(url) {
+    let source = this.sources.get(url);
+    if (!source) {
+      source = new TileSource();
+      source.init(url).catch(() => null);
+      if (this.placeIndex) source.useIndex(this.placeIndex);
+      source.onTileLoaded = () => this._draw();
+      this.sources.set(url, source);
+    }
+    if (source.styler !== this.renderer.styler) {
+      source.useStyler(this.renderer.styler);
+      source.restyle();
+    }
+    this.tileSource = source;
+    this.renderer.tileSource = source;
+  }
+
+  // A place with few details in this map: once the view has stayed a moment, the other map is tried; if it has no
+  // more, the first comes back. Each place (the tile in the middle, at this zoom) is tried once in each map.
+  _checkSparse() {
+    clearTimeout(this.sparseTimer);
+    if (config.autoSource === false || this.viewName !== 'map' || !this.sources) return;
+    const view = `${this.center.lat},${this.center.lon},${this.zoom}`;
+    this.sparseTimer = setTimeout(() => {
+      if (view !== `${this.center.lat},${this.center.lon},${this.zoom}`) return;
+      const first = this.sources.keys().next().value;
+      const z = Math.floor(this.zoom);
+      const c = utils.ll2tile(this.center.lon, this.center.lat, z);
+      const key = `${z}/${Math.floor(c.x)}/${Math.floor(c.y)}`;
+      const tried = this.sparseTried.get(key) || new Set();
+      this.sparseTried.set(key, tried);
+      if (this.sparseTried.size > 5000) this.sparseTried.delete(this.sparseTried.keys().next().value);
+      // the other map can't be had here (offline, or the server failing): back to the first, and not again here
+      if (this.tileSource.source !== first && this.renderer.failedTiles().count && !this.renderer.pendingTiles()) {
+        tried.add(this.tileSource.source);
+        tried.failed = true;
+        this._useSource(first);
+        this._draw();
+        return;
+      }
+      if (!this.renderer.sparse()) return;
+      const other = this._otherSource(this.tileSource.source);
+      if (!other) return;
+      tried.add(this.tileSource.source);
+      if (!tried.has(other)) {
+        this._showMessage(`Few details in this map here: trying ${/openfreemap/.test(other) ? 'OpenFreeMap' : 'the mapscii.me map'}…`, 3000);
+        this._useSource(other);
+        this._draw();
+      } else if (this.tileSource.source !== first) {
+        // neither has more: back to the map chosen at the start
+        this._useSource(first);
+        this._draw();
+      }
+    }, 1500);
+    if (this.sparseTimer.unref) this.sparseTimer.unref();
   }
 
   // Sets up the live layers
@@ -201,6 +291,11 @@ class Mapscii {
     this.viewName = name;
     this.renderer.setView(name, this.rasters);
     this.renderer.heading = this.heading;
+    // back to the map from an image: the image goes, the map is drawn whole
+    if (name === 'map' && this.graphics) {
+      this._write(Graphics.clear(this.graphics.protocol));
+      this.renderer.previousLines = null;
+    }
   }
 
   // The view for the layers: centre, zoom, size and bounds
@@ -256,12 +351,16 @@ class Mapscii {
 
   // Ends the program after a second at most for writing new tiles to the disk
   _quit() {
+    // (Piper's sound files go with it)
+    if (this.voice) this.voice._stopPiper();
     if (config.quitCallback) {
       config.quitCallback();
       return;
     }
     // flush new tiles to the disk cache (at most a second) so they aren't downloaded again
-    const writes = this.tileSource ? this.tileSource.flushWrites() : Promise.resolve();
+    // (of both maps, where the other one was tried)
+    const sources = this.sources ? [...this.sources.values()] : this.tileSource ? [this.tileSource] : [];
+    const writes = Promise.all(sources.map((source) => source.flushWrites()));
     const timeout = new Promise((resolve) => setTimeout(resolve, 1000));
     Promise.race([writes, timeout]).then(() => process.exit(0));
   }
@@ -322,6 +421,11 @@ class Mapscii {
     }
     this._updateMousePosition(event);
 
+    // a right-click pins the start of a route, the next one its destination
+    if (event.button === 'right') {
+      this._pinAt(this.mousePosition);
+      return;
+    }
     if (this.mouseDragging && event.button === 'left') {
       this.mouseDragging = false;
     } else {
@@ -426,9 +530,14 @@ class Mapscii {
       this.prompt = '';
       this.promptMode = 'search';
       this.promptError = null;
-      this.searchResults = [];
-      this.searchChoice = 0;
+      this._search();
       this.notify(this._getFooter());
+      return;
+    }
+    // A and B pin the start and the destination of a route at the middle of the map (without a mouse)
+    if (ch === 'A' || ch === 'B') {
+      if (ch === 'A' || !this.pins || !this.pins.start) this.pins = {start: null, end: null};
+      this._pinAt(this.center);
       return;
     }
     if ((ch === ',' || ch === '.') && this.viewName === '3d') {
@@ -498,10 +607,11 @@ class Mapscii {
           draw = false;
           break;
         }
-        this._navigate({lat: this.marker.lat, lon: this.marker.lon, name: null});
+        this._navigate({lat: this.marker.lat, lon: this.marker.lon, name: this.markerName || null});
         break;
       case 't': {
-        if (!this.voice) this.voice = new Voice();
+        if (!this.voice) this.voice = new Voice({voicesDir: config.voicesDir || null});
+        this.voice.language = config.voiceLanguage || 'en';
         if (!this.voice.available) {
           this._showMessage(process.platform === 'linux' ? 'No speech program found: install one with sudo apt install espeak-ng' : 'No speech program found on this computer', 5000);
           break;
@@ -554,6 +664,48 @@ class Mapscii {
         this.notify(this._getFooter());
         draw = false;
         break;
+      case 'x':
+        if (!this.reports) {
+          draw = false;
+          break;
+        }
+        this.prompt = '';
+        this.promptMode = 'report';
+        this.promptError = null;
+        this.notify(this._getFooter());
+        draw = false;
+        break;
+      case 'w':
+        this._nextWay();
+        break;
+      case 'e':
+        this.prompt = '';
+        this.promptMode = 'share';
+        this.promptError = null;
+        this.notify(this._getFooter());
+        draw = false;
+        break;
+      case 'u': {
+        // the language of the directions and the voice
+        const languages = Object.keys(Phrases.LANGUAGES);
+        config.voiceLanguage = languages[(languages.indexOf(config.voiceLanguage || 'en') + 1) % languages.length];
+        if (this.voice) this.voice.language = config.voiceLanguage;
+        if (this.guidance) {
+          // (the notes at the destination aren't said again)
+          const toldNotes = this.guidance.toldNotes;
+          this.guidance = new Guidance(config.navigateBy || 'car', this.guidance.destinationName, config.voiceLanguage);
+          this.guidance.toldNotes = toldNotes;
+          this._guide();
+        }
+        this._showMessage(`Directions in ${Phrases.LANGUAGES[config.voiceLanguage].name}`, 2500);
+        break;
+      }
+      case 'b':
+        this._nextMode();
+        break;
+      case 'd':
+        this._toggleNight();
+        break;
       case 'g':
         this.prompt = '';
         this.promptMode = 'goto';
@@ -592,6 +744,10 @@ class Mapscii {
         } else if (this.navigator) {
           this.navigator.stopped = true;
           this.navigator = null;
+        } else if (this.plan || this.pins) {
+          // the route between the pins (or of --route) goes
+          this.plan = null;
+          this.pins = null;
         } else if (this.marker) {
           this.marker = null;
         } else {
@@ -634,6 +790,10 @@ class Mapscii {
         this._saveInput();
       } else if (this.promptMode === 'note') {
         this._noteInput();
+      } else if (this.promptMode === 'report') {
+        this._reportInput();
+      } else if (this.promptMode === 'share') {
+        this._shareInput();
       } else {
         this._goToInput(this.prompt);
       }
@@ -657,6 +817,22 @@ class Mapscii {
   // Updates the search results for the prompt's text
   _search() {
     this.searchChoice = 0;
+    if (!this.prompt.trim()) {
+      // nothing typed yet: home and work, then the recent trips, the newest first, then the other saved places
+      let saved = [];
+      let recent = [];
+      try {
+        saved = this.savedPlaces ? this.savedPlaces.list() : [];
+        recent = this.recentPlaces ? this.recentPlaces.list().reverse() : [];
+      } catch (error) {
+        void 0;
+      }
+      const first = saved.filter((p) => /^(home|work|maison|travail|office|house)$/i.test(p.name));
+      const rest = saved.filter((p) => !first.includes(p));
+      this.searchResults = [...first.map((p) => Object.assign({kind: 'saved'}, p)), ...recent.map((p) => Object.assign({kind: 'recent'}, p)),
+        ...rest.map((p) => Object.assign({kind: 'saved'}, p))].slice(0, 20);
+      return;
+    }
     const saved = this.savedPlaces ? this.savedPlaces.search(this.prompt) : [];
     let notes = [];
     try {
@@ -674,6 +850,13 @@ class Mapscii {
       .filter((d) => PlaceIndex.normalize(d.name).includes(PlaceIndex.normalize(this.prompt)))
       .map((d) => ({name: d.name, kind: 'device', lat: d.lat, lon: d.lon, zoom: 16})) : [];
     const live = this.layers ? this.layers.search(this.prompt) : [];
+    let added = [];
+    try {
+      added = this.mapEdits ? this.mapEdits.search(this.prompt, this.center) : [];
+    } catch (error) {
+      added = [];
+    }
+    found = added.concat(found);
     this.searchResults = devices.concat(saved, notes, live, found).slice(0, 20);
   }
 
@@ -690,7 +873,17 @@ class Mapscii {
       this.navigator.update(position);
       this._guide();
     }
+    if (this.liveShare && Date.now() - this.liveShare.at >= 30000) {
+      this.liveShare.at = Date.now();
+      Share.toFleet(config.fleetUrl, Object.assign({heading: gps.heading}, position), {id: config.shareAs || require('os').hostname(), sos: !!this.sosActive});
+    }
     const last = gps.track[gps.track.length - 1];
+    // the heading: the GPS's course while moving, else the way from the last point that is 8 m or more away
+    if (Number.isFinite(position.course) && (position.speed === undefined || position.speed >= 3)) {
+      gps.heading = position.course;
+    } else if (last && Gpx.length([last, position]) * 1000 >= 8) {
+      gps.heading = utils.bearing(last, position);
+    }
     if (!last || Gpx.length([last, position]) * 1000 >= 3) {
       gps.track.push({lat: position.lat, lon: position.lon});
       // a very long session keeps its latest points
@@ -711,10 +904,18 @@ class Mapscii {
   // Routes to a destination: live navigation from the GPS position, else from the map's centre
   _navigate(destination) {
     if (this.navigator) this.navigator.stopped = true;
+    if (this.recentPlaces) {
+      try {
+        this.recentPlaces.remember(destination.name || PlusCode.encode(destination.lat, destination.lon), destination.lat, destination.lon, 16);
+      } catch (error) {
+        void 0;
+      }
+    }
     const Router = require('./Router');
     const from = (this.gps && this.gps.position) || this.center;
     const navigator = new Navigator(new Router(this.tileSource), destination, {
       mode: config.navigateBy || 'car',
+      routeOptions: () => ({prefer: config.navigatePrefer || 'fastest', avoid: this._avoid(config.navigateBy || 'car'), roads: this._addedRoads()}),
       onChange: () => {
         if (navigator.stopped) return;
         this._guide();
@@ -722,9 +923,10 @@ class Mapscii {
       },
     });
     this.navigator = navigator;
-    this.guidance = new Guidance(config.navigateBy || 'car', destination.name || null);
+    this.guidance = new Guidance(config.navigateBy || 'car', destination.name || null, config.voiceLanguage || 'en');
     if (!this.voice) {
-      this.voice = new Voice();
+      this.voice = new Voice({voicesDir: config.voicesDir || null});
+      this.voice.language = config.voiceLanguage || 'en';
       this.voice.on = config.voice !== false;
     }
     this.marker = {lat: destination.lat, lon: destination.lon};
@@ -735,7 +937,29 @@ class Mapscii {
   _guide() {
     if (!this.navigator || !this.guidance) return;
     const text = this.guidance.update(this.navigator.state, this.navigator.route);
-    if (text && this.voice) this.voice.say(text);
+    // a person's recordings of the language, where every piece of the sentence is recorded
+    if (!this.recordings && config.recordingsDir) this.recordings = new Recordings(config.recordingsDir);
+    const clips = this.recordings ? this.recordings.clips(this.guidance.language, this.guidance.lastSaid) : null;
+    if (text && this.voice) {
+      this.voice.say(text, clips);
+      // "Now turn left" made ready while the turn is still ahead, so it comes without delay
+      if (this.guidance.upcoming && this.voice.prepare) this.voice.prepare(this.guidance.upcoming);
+    }
+    // the last 100 metres: the notes about the place (where the entrance is...), shown and said once
+    // (the notes file is read only then)
+    const state = this.navigator.state;
+    if (this.guidance.toldNotes || !(state.left <= 0.15)) return;
+    let notes = [];
+    try {
+      notes = this.fieldNotes ? this.fieldNotes.list() : [];
+    } catch (error) {
+      notes = [];
+    }
+    const near = this.guidance.lastStretch(this.navigator.state, this.navigator.destination, notes);
+    if (near) {
+      this._showMessage(near, 15000);
+      if (this.voice) this.voice.say(near);
+    }
   }
 
   // Stops following the GPS position
@@ -798,23 +1022,267 @@ class Mapscii {
       result.push(this.notesOverlay);
     }
     if (this.fleet && this.fleet.devices.size) {
-      const points = [...this.fleet.devices.values()].map((d) => {
+      const devices = [...this.fleet.devices.values()];
+      const points = devices.map((d) => {
         const age = (Date.now() - d.heard) / 1000;
         return {lat: d.lat, lon: d.lon, name: age > config.fleetStale ? `${d.name} (${age < 5400 ? `${Math.round(age / 60)} min` : `${Math.round(age / 3600)} h`})` : d.name};
       });
-      result.push({points, color: config.fleetColor, marker: config.fleetMarker});
+      result.push({points: points.filter((p, i) => !devices[i].sos), color: config.fleetColor, marker: config.fleetMarker});
+      // a device calling for help stands out
+      const sos = points.filter((p, i) => devices[i].sos).map((p) => Object.assign({}, p, {name: `SOS ${p.name}`}));
+      if (sos.length) result.push({points: sos, color: '#ff0000', marker: '‼'});
     }
     if (this.layers) {
       result.push(...this.layers.overlays());
     }
+    if (this.pins && this.pins.start && !(this.plan && this.plan.result)) {
+      const points = [Object.assign({name: 'A start'}, this.pins.start)];
+      if (this.pins.end) points.push(Object.assign({name: 'B destination'}, this.pins.end));
+      result.push({points, color: config.routeColor, marker: '◆'});
+    }
+    if (this.plan && this.plan.result) {
+      const ways = [this.plan.result, ...this.plan.result.alternatives];
+      ways.forEach((way, i) => {
+        if (i !== this.planChoice) result.push({lines: [way.points], color: config.alternativeColor});
+      });
+      const stops = this.plan.places.slice(0, -1).map((p, i) => ({lat: p.lat, lon: p.lon, name: i ? `${i}. ${p.name}` : p.name}));
+      result.push({lines: [ways[this.planChoice].points], points: stops, color: config.routeColor, route: true, width: 2});
+    }
+    if (this.reports) {
+      if (!this.reportsSeen || Date.now() - this.reportsSeen > 5000) {
+        try {
+          this.reportsOverlays = this.reports.overlays().concat(this.mapEdits ? this.mapEdits.overlays() : []);
+        } catch (error) {
+          this.reportsOverlays = [];
+        }
+        this.reportsSeen = Date.now();
+      }
+      result.push(...this.reportsOverlays);
+    }
     if (this.navigator && this.navigator.route) {
-      result.push({lines: [this.navigator.remaining()], color: config.routeColor});
+      result.push({lines: [this.navigator.remaining()], color: config.routeColor, route: true, width: 2});
     }
     if (this.gps && this.gps.position) {
-      const {lat, lon} = this.gps.position;
+      const snapped = this.navigator && this.navigator.state && this.navigator.state.snapped;
+      const {lat, lon} = snapped || this.gps.position;
       result.push({lines: [this.gps.track], points: [{lat, lon}], color: config.gpsColor, marker: config.gpsMarker});
     }
     return result;
+  }
+
+  // A road report within 150 m of _herePlace, or null
+  _nearReport() {
+    if (!this.reports) return null;
+    const here = this._herePlace();
+    let reports = [];
+    try {
+      reports = this.reports.list();
+    } catch (error) {
+      return null;
+    }
+    const near = reports.map((r) => ({r, km: Gpx.length([here, r])})).filter((x) => x.km < 0.15).sort((a, b) => a.km - b.km)[0];
+    return near ? near.r : null;
+  }
+
+  // Adds the report typed (or confirms or clears the one nearby); routes avoid what is reported
+  _reportInput() {
+    const text = this.prompt.trim();
+    const near = this._nearReport();
+    try {
+      if (near && /^(seen|yes|still|confirm|oui)\b/i.test(text)) {
+        this.reports.confirm(near.id);
+        this._showMessage(`Thanks: the ${near.kind} report is confirmed`, 3000);
+      } else if (near && /^(gone|no|clear|fixed|non|cleared)\b/i.test(text)) {
+        this.reports.deny(near.id);
+        this._showMessage(`Thanks: the ${near.kind} report is marked gone (two such marks remove it)`, 4000);
+      } else if (/^add\s+road\b/i.test(text)) {
+        // the road you just went along (this session's GPS track), added to the map
+        if (!this.gps) {
+          this.promptError = 'add road takes the way you went with the GPS: start MapSCII with --gps';
+          return;
+        }
+        const track = this.gps.track;
+        const edit = this.mapEdits.addRoad({points: track.slice(-2000), name: text.replace(/^add\s+road\s*/i, ''), cls: 'street'});
+        this._showMessage(`Added a road of ${utils.formatKm(Gpx.length(edit.points))} from your track: routes use it`, 5000);
+      } else if (/^add\s+\S/i.test(text)) {
+        // "add Mama Esi's Pharmacy (pharmacy)": a place the map lacks
+        const m = text.match(/^add\s+(.+?)\s*(?:\((.+)\))?$/i);
+        const place = this._herePlace();
+        const edit = this.mapEdits.addPlace({lat: place.lat, lon: place.lon, name: m[1], category: m[2] || m[1]});
+        this._showMessage(`Added ${edit.name}${edit.category ? ` (${edit.category})` : ''} to the map at ${this._herePlaceName()}: the search finds it`, 5000);
+      } else {
+        const kind = Reports.kindOf(text.split(/\s+/)[0]) || Reports.kindOf(text);
+        if (!kind) {
+          this.promptError = 'what is it? flood, blocked, bridge, pothole, mud, accident, works, jam, checkpoint or danger';
+          return;
+        }
+        const place = this._herePlace();
+        const note = text.replace(/^\S+\s*/, '');
+        const report = this.reports.add({lat: place.lat, lon: place.lon, kind, note});
+        const hours = Reports.KINDS[report.kind][0];
+        this._showMessage(`Reported ${report.kind} at ${this._herePlaceName()}: routes ${/blocked/.test(JSON.stringify(Reports.KINDS[report.kind][2])) ? 'avoid' : 'take care around'} it for ${hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`}${report.confirmed ? ` (confirmed ${report.confirmed}×)` : ''}`, 5000);
+      }
+      this.reportsSeen = null;
+      this.prompt = null;
+    } catch (error) {
+      this.promptError = error.message;
+    }
+  }
+
+  // Shares the position as a message (copied, and sent to the fleet server); "SOS" makes it a call for help
+  _shareInput() {
+    // "live": the GPS position goes to the fleet server every 30 s, until "stop"
+    if (/^\s*(live|stop)\b/i.test(this.prompt)) {
+      const start = /^\s*live/i.test(this.prompt);
+      this.prompt = null;
+      if (start && !config.fleetUrl) {
+        this._showMessage('Live sharing needs a fleet server: start MapSCII with --fleet <its address> (see tools/fleet)', 6000);
+      } else if (start && !this.gps) {
+        this._showMessage('Live sharing needs a GPS position: start MapSCII with --gps', 5000);
+      } else {
+        this.liveShare = start ? {at: 0} : null;
+        if (!start) this.sosActive = false;
+        this._showMessage(start ? `Sharing your position live with ${config.fleetUrl} every 30 s - e then stop ends it` : 'Live sharing stopped', 5000);
+      }
+      return;
+    }
+    const sos = /^\s*sos\b/i.test(this.prompt);
+    // (an SOS stays on while sharing live, until "stop")
+    if (sos) this.sosActive = true;
+    const gps = this.gps && this.gps.position;
+    const place = gps ? Object.assign({heading: this.gps.heading}, this.gps.position) : this._herePlace();
+    let town = null;
+    try {
+      town = this.placeIndex ? this.placeIndex.nearest(place.lat, place.lon, {limit: 1})[0] || null : null;
+    } catch (error) {
+      town = null;
+    }
+    const text = Share.message(place, {sos, town, who: this.prompt.replace(/^\s*sos\b/i, '').trim(), gps: !!gps});
+    this.prompt = null;
+    this.lastShared = text;
+    const sent = config.fleetUrl ? Share.toFleet(config.fleetUrl, place, {id: config.shareAs || require('os').hostname(), sos}) : Promise.resolve(undefined);
+    Promise.all([Share.copy(text), sent]).then(([copied, fleet]) => {
+      const how = [copied ? 'copied - paste it into an SMS or chat' : 'no clipboard program to copy it (install xclip)',
+        fleet === true ? 'sent to the fleet' : fleet === false ? 'the fleet server refused it' : fleet === null ? 'the fleet server could not be reached' : ''].filter(Boolean).join('; ');
+      this._showMessage(`${sos ? 'SOS ' : ''}${text.split('\n')[1]} - ${how}`, 10000);
+      this._draw();
+    });
+  }
+
+  // The next of the route's other ways (w)
+  _nextWay() {
+    const plan = this.plan;
+    if (!plan || !plan.result || !plan.result.alternatives.length) {
+      this._showMessage(plan && plan.result ? 'this route has no other way that differs enough' : 'w switches between the ways of a route (pin A and B, or --route)', 3000);
+      return;
+    }
+    const ways = [plan.result, ...plan.result.alternatives];
+    this.planChoice = (this.planChoice + 1) % ways.length;
+    const way = ways[this.planChoice];
+    const extra = way.minutes - plan.result.minutes;
+    this._showMessage(`Way ${this.planChoice + 1} of ${ways.length}: ${Trip.summary(way, {fuelPrice: config.fuelPrice, currency: config.currency})}${this.planChoice ? ` (${extra >= 0 ? '+' : ''}${Math.round(extra)} min)` : ` (the ${config.navigatePrefer === 'shortest' ? 'shortest' : 'fastest'})`}`, 6000);
+  }
+
+  // The next way of travelling (b): the route or navigation is planned anew for it
+  _nextMode() {
+    const modes = ['car', 'moto', 'bike', 'foot'];
+    config.navigateBy = modes[(modes.indexOf(config.navigateBy || 'car') + 1) % modes.length];
+    const named = {car: 'car', moto: 'motorcycle', bike: 'bike', foot: 'foot'}[config.navigateBy];
+    if (this.navigator) {
+      this._navigate(this.navigator.destination);
+      this._showMessage(`By ${named}: planning the route anew…`, 3000);
+    } else if (this.plan) {
+      this._showMessage(`By ${named}: planning the route anew…`, 3000);
+      this._replan();
+    } else {
+      this._showMessage(`Routes by ${named} from now on (r routes to the ✚)`, 3000);
+    }
+  }
+
+  // What routes by this way of travelling avoid: road reports, and live traffic while its layer is on
+  _avoid(mode) {
+    let spots = [];
+    try {
+      spots = this.reports ? this.reports.avoid(mode) : [];
+    } catch (error) {
+      spots = [];
+    }
+    const traffic = this.layers && this.layers.get('traffic');
+    if (traffic && traffic.on && traffic.avoid) spots = spots.concat(traffic.avoid(mode));
+    return spots;
+  }
+
+  // Pins the start of a route there, or its destination; with both, the route is planned for the way of
+  // travelling (b changes it), and a third pin starts again
+  _pinAt(place) {
+    const at = {lat: place.lat, lon: place.lon};
+    if (!this.pins || !this.pins.start || this.pins.end) {
+      this.pins = {start: at, end: null};
+      this.plan = null;
+      this._showMessage('Start pinned (A): now right-click the destination, or move there and press B', 6000);
+      this._draw();
+      return;
+    }
+    this.pins.end = at;
+    const name = (p) => {
+      try {
+        const town = this.placeIndex ? this.placeIndex.nearest(p.lat, p.lon, {limit: 1})[0] : null;
+        return PlusCode.address(p.lat, p.lon, town || null);
+      } catch (error) {
+        return PlusCode.encode(p.lat, p.lon);
+      }
+    };
+    this.plan = {result: null, places: [Object.assign({name: name(this.pins.start)}, this.pins.start), Object.assign({name: name(at)}, at)]};
+    this._showMessage(`Destination pinned (B): planning the way by ${{car: 'car', moto: 'motorcycle', bike: 'bike', foot: 'foot'}[config.navigateBy || 'car']}…`, 4000);
+    this._replan();
+  }
+
+  // The roads people added to the map, for routes
+  _addedRoads() {
+    try {
+      return this.mapEdits ? this.mapEdits.roads() : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  // Plans the --route again (another way of travelling)
+  _replan() {
+    const plan = this.plan;
+    const Router = require('./Router');
+    const places = plan.places;
+    // (planned again meanwhile, e.g. b pressed twice: only the newest plan counts)
+    const token = this.planToken = (this.planToken || 0) + 1;
+    new Router(this.tileSource).route(places[0], places[places.length - 1], {
+      mode: config.navigateBy, prefer: config.navigatePrefer || 'fastest', via: places.slice(1, -1),
+      avoid: this._avoid(config.navigateBy), roads: this._addedRoads(), alternatives: 2,
+    }).then((result) => {
+      // (pinned again, or planned again, meanwhile: this route is no longer wanted)
+      if (!this.plan || this.plan.places !== places || token !== this.planToken) return;
+      this.plan = {result, places};
+      this.planChoice = 0;
+      this._showMessage(`Route ${Trip.summary(result, {fuelPrice: config.fuelPrice, currency: config.currency})}${result.alternatives.length ? ` - w: ${result.alternatives.length} other way${result.alternatives.length === 1 ? '' : 's'}` : ''}`, 6000);
+      this._draw();
+    }, (error) => {
+      if (!this.plan || this.plan.places !== places || token !== this.planToken) return;
+      this._showMessage(`No route: ${error.message}`, 5000);
+      this._draw();
+    });
+  }
+
+  // Night colours (dark) or day colours (bright) for the map (d)
+  _toggleNight() {
+    const path = require('path');
+    const styles = path.join(__dirname, '..', 'styles');
+    const now = path.basename(config.styleFile || '');
+    const next = now === 'bright.json' ? 'dark.json' : 'bright.json';
+    try {
+      this.renderer.setStyle(JSON.parse(fs.readFileSync(path.join(styles, next), 'utf8')));
+      config.styleFile = path.join(styles, next);
+      this._showMessage(next === 'dark.json' ? 'Night colours' : 'Day colours', 2000);
+    } catch (error) {
+      this._showMessage(`Can't switch colours: ${error.message}`, 3000);
+    }
   }
 
   // Saves _herePlace under the prompt's name
@@ -840,7 +1308,8 @@ class Mapscii {
     this.promptError = null;
     if (place.onSelect) place.onSelect();
     this.goTo(place.lat, place.lon, place.zoom);
-    this._showMessage(`${place.name} (${place.kind})`, 3000);
+    this.markerName = place.name;
+    this._showMessage(`${place.name} (${place.kind}${place.km !== undefined ? `, ${utils.formatKm(place.km)}` : ''}) - r: the way there`, 3000);
   }
 
   // Goes to what was typed into the go-to prompt
@@ -856,11 +1325,13 @@ class Mapscii {
     this.prompt = null;
     this.promptError = null;
     this.goTo(place.lat, place.lon, place.zoom);
+    if (place.name) this.markerName = place.name;
   }
 
   // without a zoom, zooms in to config.goToZoom unless already further in
   goTo(lat, lon, zoom) {
     this.marker = utils.normalize({lat, lon});
+    this.markerName = null;
     this.setCenter(lat, lon);
     const target = zoom !== undefined ? zoom : Math.max(this.zoom, config.goToZoom);
     this.zoom = utils.clamp(target, this.minZoom, config.maxZoom);
@@ -869,7 +1340,8 @@ class Mapscii {
 
   // Combines many requests (key repeat, drags, arriving tiles) into one frame, at most config.maxFps a second.
   _draw() {
-    if (this.drawTimer) {
+    // (a layer or a tile may ask before the renderer is made, while the terminal is asked what it can show)
+    if (this.drawTimer || !this.renderer) {
       return;
     }
     const wait = Math.max(0, this.lastDrawAt + 1000 / config.maxFps - Date.now());
@@ -881,6 +1353,7 @@ class Mapscii {
       this.renderer.draw(this.center, this.zoom, this.marker ? [this.marker] : []).then((frame) => {
         this._write(frame);
         this.notify(this._getFooter());
+        this._checkSparse();
       }).catch(() => {
         this.notify('renderer is busy');
       });
@@ -917,6 +1390,7 @@ class Mapscii {
     }
     if (gps.position.accuracy !== undefined) parts.push(`±${Math.round(gps.position.accuracy)} m`);
     if (gps.position.speed !== undefined && gps.position.speed >= 1) parts.push(`${Math.round(gps.position.speed)} km/h`);
+    if (Number.isFinite(gps.heading)) parts.push(`heading ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(gps.heading / 45) % 8]}`);
     if (gps.follow) parts.push('following');
     return parts.join(' ');
   }
@@ -927,13 +1401,13 @@ class Mapscii {
     let status;
     if (!this.placeIndex) {
       status = 'search is not available (it needs Node.js 22.5 or later)';
-    } else if (!this.prompt) {
-      status = 'type a place name - your saved places and all maps seen so far, offline';
+    } else if (!this.prompt && !results.length) {
+      status = 'type a place name or a kind of place ("pharmacy near me") - your saved places and all maps seen so far, offline';
     } else if (!results.length) {
       status = 'no such name in the maps seen so far';
     } else {
       const place = results[this.searchChoice];
-      status = `${this.searchChoice + 1}/${results.length} ${place.name} (${place.kind})${results.length > 1 ? ' - Tab: next' : ''} - Enter: go`;
+      status = `${this.searchChoice + 1}/${results.length} ${place.name} (${place.kind}${place.km !== undefined ? `, ${utils.formatKm(place.km)}` : ''})${results.length > 1 ? ' - Tab: next' : ''} - Enter: go`;
     }
     const line = `Search: ${this.prompt}█   ${status}`;
     const columns = config.output.columns || 0;
@@ -942,6 +1416,8 @@ class Mapscii {
 
   // The footer line: a prompt, a message, navigation or the status
   _getFooter() {
+    // (asked before the renderer is made: nothing to tell yet)
+    if (!this.renderer) return '';
     // tile = utils.ll2tile(this.center.lon, this.center.lat, this.zoom);
     // `tile: ${utils.digits(tile.x, 3)}, ${utils.digits(tile.x, 3)}   `+
 
@@ -963,6 +1439,18 @@ class Mapscii {
       const line = `Note: ${this.prompt}█   ${this.promptError || `a title for a note at ${what} - Enter: save, Esc: cancel`}`;
       return config.output.columns ? utils.fitWidth(line, config.output.columns - 1) : line;
     }
+    if (this.prompt !== null && this.promptMode === 'share') {
+      const where = this.gps && this.gps.position ? 'your GPS position' : this._herePlaceName();
+      const line = `Share: ${this.prompt}█   ${this.promptError || `Enter: copy ${where} as a message${this.fleetFeed ? ' and send it to the fleet' : ''}; SOS first calls for help; live / stop: share live with the fleet - Esc`}`;
+      return config.output.columns ? utils.fitWidth(line, config.output.columns - 1) : line;
+    }
+    if (this.prompt !== null && this.promptMode === 'report') {
+      const near = this._nearReport();
+      const help = this.promptError || (near ? `${near.kind} reported here: "seen" if still there, "gone" if not - or a new report: ` : '') +
+        `flood, blocked, bridge, pothole, mud, accident, works, jam, checkpoint or danger (+ a note) at ${this._herePlaceName()}; or add Name (kind) / add road - Enter, Esc`;
+      const line = `Report: ${this.prompt}█   ${help}`;
+      return config.output.columns ? utils.fitWidth(line, config.output.columns - 1) : line;
+    }
     if (this.prompt !== null && this.promptMode === 'save') {
       const what = this._herePlaceName();
       const line = `Save as: ${this.prompt}█   ${this.promptError || `name for ${what} - Enter: save, Esc: cancel`}`;
@@ -981,7 +1469,7 @@ class Mapscii {
       return columns ? line.slice(0, columns - 1) : line;
     }
 
-    let footer = this.navigator ? `${this.navigator.summary()}${this.voice && !this.voice.on ? ' (voice off: t)' : ''}   ` : '';
+    let footer = this.navigator ? `${this.navigator.summary(config.voiceLanguage || 'en')}${this.voice && !this.voice.on ? ' (voice off: t)' : ''}   ` : '';
     footer += `center: ${utils.digits(this.center.lat, 3)}, ${utils.digits(this.center.lon, 3)} `;
     footer += `  zoom: ${utils.digits(this.zoom, 2)} `;
     if (this.mousePosition.lat !== undefined) {
@@ -1027,11 +1515,15 @@ class Mapscii {
         `${failed && !pending ? ` ${failed} picture${failed === 1 ? '' : 's'} missing, retrying` : ''} `;
     }
     if (this.renderer.sparse() && this.viewName === 'map') {
-      const other = /mapscii\.me/.test(this.tileSource.source) ? ', or try --tile_source openfreemap' : '';
+      // (both maps tried here: it isn't the map's fault)
+      const z = Math.floor(this.zoom);
+      const c = utils.ll2tile(this.center.lon, this.center.lat, z);
+      const tried = this.sparseTried && this.sparseTried.get(`${z}/${Math.floor(c.x)}/${Math.floor(c.y)}`);
+      const either = tried && tried.size > 1 && !tried.failed ? ', in either map' : '';
       // closer zoom shows no more: the land there isn't mapped
       footer += this.zoom >= 12 ?
-        `  little is mapped here: zoom out with z to find roads and towns${other} ` :
-        `  few map details here at this zoom: zoom in with a${other} `;
+        `  little is mapped here${either}: zoom out with z to find roads and towns ` :
+        `  few map details here at this zoom${either}: zoom in with a `;
     }
     const failed = this.renderer.failedTiles();
     if (failed.count && !this.sourceError) {

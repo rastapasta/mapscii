@@ -239,7 +239,7 @@ class RasterSource {
   }
 
   // 0xRRGGBB or -1, without an array
-  rgbAt(wx, wy, z) {
+  rgbAt(wx, wy, z, smooth = false) {
     const n = 1 << z;
     const tx = Math.floor(wx * n);
     const ty = Math.floor(wy * n);
@@ -250,6 +250,20 @@ class RasterSource {
     const {tile, scale, ox, oy} = found;
     const fx = ((wx * n - tx) / scale + ox) * tile.width;
     const fy = ((wy * n - ty) / scale + oy) * tile.height;
+    if (smooth) {
+      // between the tile's pixels (bilinear): a coarser tile standing in, or a picture finer than the tile,
+      // shows soft rather than in blocks
+      const x0 = Math.min(tile.width - 1, Math.max(0, Math.floor(fx - 0.5)));
+      const y0 = Math.min(tile.height - 1, Math.max(0, Math.floor(fy - 0.5)));
+      const x1 = Math.min(tile.width - 1, x0 + 1);
+      const y1 = Math.min(tile.height - 1, y0 + 1);
+      const tx1 = Math.max(0, Math.min(1, fx - 0.5 - x0));
+      const ty1 = Math.max(0, Math.min(1, fy - 0.5 - y0));
+      const d = tile.data;
+      const at = (x, y, c) => d[(y * tile.width + x) * 4 + c];
+      const mix = (c) => Math.round((at(x0, y0, c) * (1 - tx1) + at(x1, y0, c) * tx1) * (1 - ty1) + (at(x0, y1, c) * (1 - tx1) + at(x1, y1, c) * tx1) * ty1);
+      return (mix(0) << 16) | (mix(1) << 8) | mix(2);
+    }
     const px = Math.min(tile.width - 1, Math.max(0, Math.floor(fx)));
     const py = Math.min(tile.height - 1, Math.max(0, Math.floor(fy)));
     const i = (py * tile.width + px) * 4;

@@ -30,22 +30,55 @@ class Weather extends Layer {
     if (!view) return;
     const {lat, lon} = view.center;
     this.lastAsk = Date.now();
-    const data = await this.manager.fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation`);
+    // (now, the next hours and today: a few KB)
+    const data = await this.manager.fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}` +
+      '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation,cloud_cover' +
+      '&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=7' +
+      '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&forecast_days=1&timezone=auto');
     this.now = Weather.read(data);
     this.at = {lat, lon};
     this.updated = Date.now();
     this.status = 'live';
   }
 
-  // Open-Meteo's answer to {temp, code, symbol, words, wind, from, rain}
+  // Open-Meteo's answer to {temp, code, symbol, words, wind, from, rain, feels, humidity, gusts, clouds,
+  // hours: [{time, temp, symbol, chance}], today: {high, low, chance, sunrise, sunset}}
   static read(data) {
     const c = (data && data.current) || {};
-    const kind = CODES.find(([codes]) => codes.includes(c.weather_code)) || [[], '·', 'unknown'];
+    const kindOf = (code) => CODES.find(([codes]) => codes.includes(code)) || [[], '·', 'unknown'];
+    const kind = kindOf(c.weather_code);
+    const h = (data && data.hourly) || {};
+    const d = (data && data.daily) || {};
+    const first = (list) => (Array.isArray(list) ? list[0] : undefined);
     return {
       temp: c.temperature_2m, code: c.weather_code, symbol: kind[1], words: kind[2],
       wind: c.wind_speed_10m, from: Number.isFinite(c.wind_direction_10m) ? COMPASS[Math.round(c.wind_direction_10m / 45) % 8] : '',
-      rain: c.precipitation,
+      rain: c.precipitation, feels: c.apparent_temperature, humidity: c.relative_humidity_2m, gusts: c.wind_gusts_10m, clouds: c.cloud_cover,
+      hours: (Array.isArray(h.time) ? h.time : []).map((time, i) => ({
+        time: String(time).slice(11, 16), temp: (h.temperature_2m || [])[i], symbol: kindOf((h.weather_code || [])[i])[1], chance: (h.precipitation_probability || [])[i],
+      })),
+      today: {high: first(d.temperature_2m_max), low: first(d.temperature_2m_min), chance: first(d.precipitation_probability_max),
+        sunrise: String(first(d.sunrise) || '').slice(11, 16), sunset: String(first(d.sunset) || '').slice(11, 16)},
     };
+  }
+
+  // The full report: now, the next hours and today
+  details() {
+    if (!this.now) return [['', this.footer()]];
+    const w = this.now;
+    const deg = (t) => (Number.isFinite(t) ? `${Math.round(t)}°C` : '?');
+    const rows = [['Now', `${w.symbol} ${deg(w.temp)}, ${w.words}${Number.isFinite(w.feels) ? ` (feels like ${deg(w.feels)})` : ''}`]];
+    if (Number.isFinite(w.wind)) rows.push(['Wind', `${Math.round(w.wind)} km/h from the ${w.from}${Number.isFinite(w.gusts) ? `, gusts ${Math.round(w.gusts)} km/h` : ''}`]);
+    if (Number.isFinite(w.humidity)) rows.push(['Humidity', `${Math.round(w.humidity)}%`]);
+    if (Number.isFinite(w.clouds)) rows.push(['Clouds', `${Math.round(w.clouds)}% of the sky`]);
+    if (Number.isFinite(w.rain)) rows.push(['Rain now', `${w.rain} mm`]);
+    const t = w.today || {};
+    if (Number.isFinite(t.high)) rows.push(['Today', `${deg(t.low)} to ${deg(t.high)}${Number.isFinite(t.chance) ? `, ${t.chance}% chance of rain` : ''}`]);
+    if (t.sunrise) rows.push(['Sun', `rises ${t.sunrise}, sets ${t.sunset} (local time)`]);
+    if (w.hours && w.hours.length) rows.push(['Next hours', w.hours.slice(1).map((x) => `${x.time} ${x.symbol} ${deg(x.temp)}${Number.isFinite(x.chance) && x.chance >= 20 ? ` ${x.chance}%☔` : ''}`).join(' · ')]);
+    const old = this.age();
+    rows.push(['', `${old ? `This report is ${old}. ` : ''}Weather data by Open-Meteo.com`]);
+    return rows;
   }
 
   // The footer text: the weather now

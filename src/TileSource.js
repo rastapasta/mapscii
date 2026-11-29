@@ -185,6 +185,12 @@ class TileSource {
     this.styler = styler;
   }
 
+  // Forgets the parsed tiles, so they are read again with a new style (from the disk, without data)
+  restyle() {
+    this.cache.clear();
+    this.cacheBytes = 0;
+  }
+
   // Names of tiles read go into this place index (null: none)
   useIndex(placeIndex) {
     this.placeIndex = placeIndex;

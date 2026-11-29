@@ -3,6 +3,7 @@
 const PlusCode = require('../../src/PlusCode');
 const Gpx = require('../../src/Gpx');
 const resolvePlace = require('../../src/resolvePlace');
+const Categories = require('../../src/Categories');
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -26,12 +27,13 @@ function q(text) {
   return t.length > 30 ? `${t.slice(0, 28)}…` : t;
 }
 
-const HELP = 'Send a place (Kumasi), a plus code (JR37+F6 Accra) or coordinates. Also: A TO B (distance), NEAR place (field notes), NOTE text AT place.';
+const HELP = 'Send a place (Kumasi), a plus code or coordinates. Also: A TO B, PHARMACY NEAR place, REPORT flood AT place, NEAR place (notes), NOTE text AT place.';
 
 class Answers {
   // notesFrom: numbers allowed to add notes (['*']: all); router: road distances from cached tiles only
-  constructor({placeIndex = null, savedPlaces = null, fieldNotes = null, notesFrom = null, router = null} = {}) {
+  constructor({placeIndex = null, savedPlaces = null, fieldNotes = null, notesFrom = null, router = null, reports = null} = {}) {
     this.router = router;
+    this.reports = reports;
     this.placeIndex = placeIndex;
     this.savedPlaces = savedPlaces;
     this.fieldNotes = fieldNotes;
@@ -50,6 +52,21 @@ class Answers {
     }
     if (/^note\b/i.test(message)) {
       return 'To add a note: NOTE broken pump AT JR37+F6 Accra';
+    }
+    m = message.match(/^report:?\s+(.+?)\s+(?:at|@|for|near)\s+(.+)$/i);
+    if (m) {
+      return this._report(m[1], m[2], from);
+    }
+    if (/^report\b/i.test(message)) {
+      return 'To report: REPORT flood AT Kaneshie (also blocked, bridge, pothole, mud, accident, works, jam, checkpoint, danger)';
+    }
+    // a kind of place near somewhere: "pharmacy near Makola"
+    const wanted = Categories.parse(message);
+    if (wanted && wanted.near && wanted.near !== 'me') {
+      return this._kindNear(wanted, message);
+    }
+    if (wanted) {
+      return `Say where: ${wanted.category.toUpperCase()} NEAR a place, e.g. ${wanted.category} near Makola`;
     }
     m = message.match(/^near:?\s+(.+)$/i);
     if (m) {
@@ -78,6 +95,40 @@ class Answers {
     if (!town || town.name === place.name) return '';
     const km = Gpx.length([town, place]);
     return km < 0.2 ? `in ${town.name}` : `${distance(km)} ${direction(town, place)} of ${town.name}`;
+  }
+
+  // The answer to "pharmacy near X": the nearest three, with how far they are
+  _kindNear(wanted, message) {
+    if (!this.placeIndex) return 'Searching for places is not available here.';
+    let found = [];
+    try {
+      found = this.placeIndex.search(message, {limit: 3});
+    } catch (error) {
+      found = [];
+    }
+    if (!found.length || found[0].km === undefined) return `No ${wanted.category} found near ${wanted.near} in the maps here.`;
+    const where = found[0].kind.replace(/^\S+ near /, '');
+    return `${wanted.category} near ${where}: ${found.map((p) => `${p.name} ${distance(p.km)} ${PlusCode.encode(p.lat, p.lon).slice(4)}`).join('; ')}`.slice(0, 160);
+  }
+
+  // Adds a road report from a text message: routes then avoid the place
+  _report(what, where, from) {
+    if (!this.reports) return 'Reports can\'t be added here.';
+    // (a report can close a road to every route: only the numbers trusted with notes)
+    const allowed = this.notesFrom.includes('*') || this.notesFrom.some((number) => sameNumber(number, from));
+    if (!allowed) return 'Sorry, this number may not add reports.';
+    let place;
+    try {
+      place = this._place(where);
+    } catch (error) {
+      return `Where is that? ${error.message}`.slice(0, 160);
+    }
+    try {
+      const report = this.reports.add({lat: place.lat, lon: place.lon, kind: what, note: '', by: from});
+      return `Thank you: ${report.kind} reported at ${place.name || where}${report.confirmed ? ` (confirmed ${report.confirmed} times)` : ''}. Routes take it into account.`.slice(0, 160);
+    } catch (error) {
+      return `${error.message}`.slice(0, 160);
+    }
   }
 
   // The answer to "where is X"

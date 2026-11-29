@@ -323,6 +323,74 @@ class BrailleBuffer {
     return lines;
   }
 
+  // The picture as pixels: {width (one a column), height (two a row), data: RGBA}, the drawn dots (roads, routes)
+  // in their colours over it. For images at the screen's resolution (see Graphics).
+  toRGBA() {
+    const columns = this.width / 2;
+    const rows = this.height / 4;
+    const data = new Uint8Array(columns * rows * 2 * 4);
+    const TOP = 0x1 | 0x8 | 0x2 | 0x10;
+    const BOTTOM = 0x4 | 0x20 | 0x40 | 0x80;
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < columns; col++) {
+        const idx = row * columns + col;
+        const dots = this.pixelBuffer[idx];
+        const fg = dots ? x256rgb(this.foregroundBuffer[idx]) : 0;
+        for (let half = 0; half < 2; half++) {
+          let c = this.rasterTop ? (half ? this.rasterBottom[idx] : this.rasterTop[idx]) : -1;
+          if (dots & (half ? BOTTOM : TOP)) c = fg;
+          if (c === -1) c = 0;
+          const i = ((row * 2 + half) * columns + col) * 4;
+          data[i] = c >> 16 & 255;
+          data[i + 1] = c >> 8 & 255;
+          data[i + 2] = c & 255;
+          data[i + 3] = 255;
+        }
+      }
+    }
+    return {width: columns, height: rows * 2, data};
+  }
+
+  // Only the cells with letters (names, markers), each placed where it belongs, on a dark ground so it reads
+  // over an image: what goes over a picture shown as an image
+  textOver() {
+    const columns = this.width / 2;
+    const out = [];
+    for (let y = 0; y < this.height / 4; y++) {
+      let x = 0;
+      while (x < columns) {
+        const char = this.charBuffer[y * columns + x];
+        if (!char) {
+          x++;
+          continue;
+        }
+        let run = '';
+        const at = x;
+        let color = -1;
+        while (x < columns && this.charBuffer[y * columns + x]) {
+          const idx = y * columns + x;
+          const c = this.charBuffer[idx];
+          const width = Math.max(1, charWidth(c));
+          // (a wide character sticking out of the screen would wrap the line)
+          if (x + width > columns) break;
+          const fg = this.foregroundBuffer[idx] ? x256rgb(this.foregroundBuffer[idx]) : 0xffffff;
+          if (fg !== color) {
+            run += this._rgbCode(fg, 0x1c1c1c);
+            color = fg;
+          }
+          run += c;
+          x += width;
+        }
+        if (!run) {
+          x++;
+          continue;
+        }
+        out.push(`\x1B[${y + 1};${at + 1}H${run}${termReset}`);
+      }
+    }
+    return out.join('');
+  }
+
   // Puts a character in the cell at a pixel
   setChar(char, x, y, color) {
     if (0 <= x && x < this.width && 0 <= y && y < this.height) {

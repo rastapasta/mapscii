@@ -82,6 +82,8 @@ function parse(req, url, body) {
     if (params.alt !== undefined && params.alt !== '') p.altitude = +params.alt;
     if (params.dir !== undefined && params.dir !== '') p.course = +params.dir;
   }
+  // a call for help from the device (see Share)
+  if (p && ((json && json.sos === true) || /^(1|true|yes)$/i.test(params.sos || ''))) p.sos = true;
   if (p) {
     for (const key of Object.keys(p)) {
       if (p[key] === undefined || (typeof p[key] === 'number' && !Number.isFinite(p[key]))) delete p[key];

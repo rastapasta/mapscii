@@ -43,6 +43,42 @@ const utils = {
     return text.replace(/[\s\-–,.(]+$/, '') + '…';
   },
 
+  // Edit distance between a and b (a swap of two letters counts as one), or max + 1 once it is larger
+  editDistance: (a, b, max) => {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let before = null;
+    let prev = Array.from({length: b.length + 1}, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      let smallest = i;
+      for (let j = 1; j <= b.length; j++) {
+        row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (before && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], before[j - 2] + 1);
+        smallest = Math.min(smallest, row[j]);
+      }
+      if (smallest > max) return max + 1;
+      before = prev;
+      prev = row;
+    }
+    return prev[b.length];
+  },
+
+  // "120 m", "1.4 km", "12 km"
+  formatKm: (km) => {
+    // (995 m rounds to 1.0 km, not "1000 m"; 9.96 km to 10 km, not "10.0 km")
+    const m = Math.max(10, Math.round(km * 100) * 10);
+    if (m < 1000) return `${m} m`;
+    return Math.round(km * 10) < 100 ? `${(Math.round(km * 10) / 10).toFixed(1)} km` : `${Math.round(km)} km`;
+  },
+
+  // The compass bearing from a to b ({lat, lon}), in degrees from north
+  bearing: (a, b) => {
+    const rad = Math.PI / 180;
+    const y = Math.sin((b.lon - a.lon) * rad) * Math.cos(b.lat * rad);
+    const x = Math.cos(a.lat * rad) * Math.sin(b.lat * rad) - Math.sin(a.lat * rad) * Math.cos(b.lat * rad) * Math.cos((b.lon - a.lon) * rad);
+    return (Math.atan2(y, x) / rad + 360) % 360;
+  },
+
   // The number within [min, max]
   clamp: (num, min, max) => {
     if (num <= min) {

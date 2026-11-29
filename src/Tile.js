@@ -14,6 +14,7 @@ const x256 = require('x256');
 
 const config = require('./config');
 const utils = require('./utils');
+const Categories = require('./Categories');
 const OpenMapTiles = require('./OpenMapTiles');
 
 const schemas = {
@@ -115,7 +116,7 @@ class Tile {
         // use feature.loadGeometry() again as soon as we got a 512 extent tileset
         const geometries = feature.loadGeometry(); //@_reduceGeometry feature, 8
         const sort = feature.properties.localrank || feature.properties.scalerank;
-        const label = style.type === 'symbol' ? cleanLabel(feature.properties['name_' + config.language] || feature.properties.name_en || feature.properties.name || feature.properties.house_num) : void 0;
+        const label = style.type === 'symbol' ? cleanLabel(labelOf(feature.properties)) : void 0;
         const nodes = nodesByLayer[name] || (nodesByLayer[name] = []);
         extents[name] = layer.extent;
         if (style.type === 'fill') {
@@ -142,6 +143,7 @@ class Tile {
               color: colorCode,
             };
             // 1 along the line, -1 against it (OpenMapTiles: 1 / -1, osm2vectortiles: true / false)
+            if (name === 'poi_label') node.category = Categories.ofType(feature.properties.type || feature.properties.maki);
             if (name === 'road') {
               const oneway = feature.properties.oneway;
               if (oneway === 1 || oneway === '1' || oneway === true || oneway === 'true') node.oneway = 1;
@@ -214,6 +216,13 @@ class Tile {
   }
 }
 
+// The name of a feature in the language of config.language ('local': as written there): that language's
+// name, else the English one, else the name in Latin letters, else the local one - the same in every style
+function labelOf(p) {
+  if (config.language === 'local') return p.name || p.name_en || p.house_num;
+  return p['name_' + config.language] || p.name_en || p.name_latin || p.name || p.house_num;
+}
+
 // control characters occur in the map data and would move the cursor
 function cleanLabel(name) {
   if (name === undefined || name === null) {
@@ -267,5 +276,6 @@ function signedArea(ring) {
 Tile.prototype.layers = {};
 Tile.classifyRings = classifyRings;
 Tile.cleanLabel = cleanLabel;
+Tile.labelOf = labelOf;
 
 module.exports = Tile;

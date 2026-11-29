@@ -6,6 +6,7 @@ mbtiles
 tiles
 .DS_Store
 app/dist
+app/site
 *.spec.js
 app/tests/
 scripts/cli-check.js
@@ -19,3 +20,4 @@ memory.md
 docs/images/
 docs/*.py
 docs/user_manual.txt
+lister-drone_-mit-portfolio.zip

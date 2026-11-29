@@ -27,6 +27,9 @@ const PAPER = {
   halo: '#f6f2ea',
 };
 
+// routes on paper: magenta, which no map feature has
+const ROUTE = '#d6007f';
+
 // overlay colours are made for a dark terminal: light ones are darkened for paper
 function onPaper(hex) {
   const m = String(hex).match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
@@ -130,7 +133,13 @@ async function render(tileSource, {center, zoom, width = 1200, height = 800, ove
         previous = p;
       }
       const d = pathOf(points, false);
-      if (d) overlayParts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>`);
+      // a route: bold, on a white edge, in a colour no map feature has
+      if (d && overlay.route) {
+        overlayParts.push(`<path d="${d}" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`);
+        overlayParts.push(`<path d="${d}" fill="none" stroke="${ROUTE}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>`);
+      } else if (d) {
+        overlayParts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>`);
+      }
     }
     for (const point of overlay.points || []) {
       const {x, y} = layout._project(center, zoom, point);

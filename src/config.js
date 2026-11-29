@@ -87,7 +87,10 @@ module.exports = {
   fleetColor: '#ffaf5f',
   fleetMarker: '▲',
   fleetStale: 600,
-  routeColor: '#87d7ff',
+  // routes: bold magenta, which no map feature has
+  routeColor: '#ff00d7',
+  // the other ways a route could take
+  alternativeColor: '#5f8787',
   indexDelay: 150,
   // below this share of cells drawn (and at most two names) the footer says little is mapped here
   sparseFilled: 0.3,

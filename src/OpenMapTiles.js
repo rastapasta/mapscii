@@ -63,8 +63,11 @@ function scalerank(rank) {
 
 // The name properties the labels use
 function names(properties) {
-  const result = {name: properties.name, name_en: properties.name_en || properties['name:en']};
-  const own = properties['name_' + config.language] || properties['name:' + config.language];
+  // (OpenMapTiles' name_en is the local name where there is no English one, so name:en is read instead;
+  // name:latin is the name in Latin letters, e.g. pinyin for a Chinese name)
+  const result = {name: properties.name, name_en: properties['name:en'], name_latin: properties['name:latin'] || properties.name_int};
+  if (!result.name_en && properties.name_en && properties.name_en !== properties.name) result.name_en = properties.name_en;
+  const own = properties['name:' + config.language] || (config.language !== 'en' ? properties['name_' + config.language] : undefined);
   if (own) {
     result['name_' + config.language] = own;
   }
@@ -120,7 +123,7 @@ const translators = {
     }
     return {
       layer: 'poi_label',
-      properties: Object.assign(names(properties), {scalerank: scalerank(rank), localrank: rank}),
+      properties: Object.assign(names(properties), {scalerank: scalerank(rank), localrank: rank, type: String(properties.subclass || properties.class || '').replace(/_/g, ' ')}),
     };
   },
 

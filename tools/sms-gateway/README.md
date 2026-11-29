@@ -9,6 +9,8 @@ Answers text messages about places - for people without a smartphone or mobile d
 | `Accra to Kumasi` | `Kumasi is 202 km NW of Accra (in a straight line; roads are longer).` |
 | `NEAR JR37+F6 Accra` | the nearest field notes |
 | `NOTE broken pump AT JR37+F6 Accra` | adds a field note (only from the numbers of `--notes-from`) |
+| `PHARMACY NEAR Makola` (or fuel, bank, hospital...) | the three nearest, how far, and their plus codes |
+| `REPORT flood AT Kaneshie` | adds a road report (flood, blocked, bridge, pothole, mud, accident, works, jam, checkpoint, danger), only from the numbers of `--notes-from`: routes avoid it |
 | `HELP` | how to ask |
 
 Try it without a phone: `node tools/sms-gateway/gateway.js --ask "Kumasi"` (or `mapscii-sms --ask ...` once MapSCII is installed).

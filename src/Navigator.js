@@ -1,9 +1,11 @@
 // Follows a route as the GPS moves: next instruction, distance and time left, rerouting and arrival.
 'use strict';
 const Gpx = require('./Gpx');
+const Phrases = require('./Phrases');
+const Trip = require('./Trip');
 
 class Navigator {
-  constructor(router, destination, {mode = 'car', onChange = () => null, offRoute = null, arriveWithin = 25} = {}) {
+  constructor(router, destination, {mode = 'car', onChange = () => null, offRoute = null, arriveWithin = 25, routeOptions = () => ({})} = {}) {
     this.router = router;
     this.destination = destination;
     this.mode = mode;
@@ -11,6 +13,8 @@ class Navigator {
     // metres from the route which count as off it
     this.offRoute = offRoute || (mode === 'foot' ? 25 : 40);
     this.arriveWithin = arriveWithin;
+    // more for the router, asked anew for each route: {prefer, avoid}
+    this.routeOptions = routeOptions;
     this.route = null;
     this.state = {status: 'planning'};
     this.offCount = 0;
@@ -22,13 +26,30 @@ class Navigator {
     this.state = {status: this.route ? 'rerouting' : 'planning'};
     this.onChange();
     this.lastRoute = Date.now();
+    // (only the latest plan counts; while one is made, no other is started)
+    const token = this.planToken = (this.planToken || 0) + 1;
+    this.planning = true;
     try {
-      this.route = await this.router.route(from, this.destination, {mode: this.mode});
+      const route = await this.router.route(from, this.destination, Object.assign({}, this.routeOptions(), {mode: this.mode}));
+      if (token !== this.planToken) return;
+      this.route = route;
       this.offCount = 0;
-      this.update(from);
+      this.planning = false;
+      // (from where the GPS is now: a route can take a while to download)
+      this.update(this.position || from);
     } catch (error) {
+      if (token !== this.planToken) return;
+      this.planning = false;
       this.state = {status: 'failed', error: error.message};
     }
+    this.onChange();
+  }
+
+  // Follows another of the route's ways from now on (one of route.alternatives)
+  useRoute(route) {
+    const others = [this.route, ...this.route.alternatives].filter((r) => r !== route);
+    this.route = Object.assign({}, route, {alternatives: others.map((r) => Object.assign({}, r, {alternatives: []}))});
+    if (this.position) this.update(this.position);
     this.onChange();
   }
 
@@ -41,11 +62,11 @@ class Navigator {
       this.state = {status: 'arrived'};
       return this.state;
     }
-    const {along, off} = locate(this.route.points, position);
+    const {along, off, point} = locate(this.route.points, position);
     if (off > this.offRoute) {
       // reroute only after two off-route fixes in a row
       this.offCount++;
-      if (this.offCount >= 2 && Date.now() - this.lastRoute > 15000 && this.state.status !== 'rerouting') {
+      if (this.offCount >= 2 && Date.now() - this.lastRoute > 15000 && !this.planning) {
         this.plan(position);
         return this.state;
       }
@@ -61,6 +82,8 @@ class Navigator {
       next: steps[next].action, step: next, in: Math.max(0, steps[next].at - along),
       left, minutes: this.route.km ? this.route.minutes * left / this.route.km : 0,
       off,
+      // on the route, the position is shown on the road (GPS fixes wander a few metres off it)
+      snapped: off <= this.offRoute ? point : null,
     };
     return this.state;
   }
@@ -74,15 +97,17 @@ class Navigator {
   }
 
   // The footer line: "➜ In 120 m: Turn right | 1.1 km, 14 min left"
-  summary() {
+  summary(language = 'en') {
     const s = this.state;
     if (s.status === 'planning') return '➜ planning the route…';
     if (s.status === 'rerouting') return '➜ off the route - a new one…';
     if (s.status === 'failed') return `➜ no route: ${s.error}`;
     if (s.status === 'arrived') return `➜ You have arrived${this.destination.name ? ` at ${this.destination.name}` : ''}`;
     const when = s.in < 0.03 ? 'Now' : `In ${distance(s.in)}`;
-    const time = s.minutes < 90 ? `${Math.max(1, Math.round(s.minutes))} min` : `${Math.floor(s.minutes / 60)} h ${Math.round(s.minutes % 60)} min`;
-    return `➜ ${when}: ${s.next} | ${distance(s.left)}, ${time} left${s.status === 'off route' ? ' (off the route)' : ''}`;
+    const total = Math.max(1, Math.round(s.minutes));
+    const time = total < 90 ? `${total} min` : `${Math.floor(total / 60)} h ${total % 60} min`;
+    const next = language === 'en' ? s.next : Phrases.step(s.next, language);
+    return `➜ ${when}: ${next} | ${distance(s.left)}, ${time} left, arriving ${Trip.arrival(s.minutes)}${s.status === 'off route' ? ' (off the route)' : ''}`;
   }
 }
 

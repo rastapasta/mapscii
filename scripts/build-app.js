@@ -1,5 +1,6 @@
 // Bundles app/src/main.js and its requires into app/dist/app.js, with browser shims for Node modules,
-// and writes app/dist/LICENSES.txt.
+// and writes app/dist/LICENSES.txt. With --site [folder] (default app/site), also copies the files to publish
+// there.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -192,3 +193,17 @@ const files = build(path.join(APP, 'src', 'main.js'), path.join(APP, 'dist', 'ap
 fs.writeFileSync(path.join(APP, 'dist', 'LICENSES.txt'), licences(files));
 const size = fs.statSync(path.join(APP, 'dist', 'app.js')).size;
 console.log(`app/dist/app.js: ${files.length} modules, ${(size / 1024).toFixed(0)} KB`);
+
+// --site <folder>: the files to publish on a web host (https), and nothing else
+const at = process.argv.indexOf('--site');
+if (at !== -1) {
+  const site = path.resolve(process.argv[at + 1] || path.join(APP, 'site'));
+  const PUBLISH = ['index.html', 'sw.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'dist/app.js', 'dist/LICENSES.txt'];
+  fs.rmSync(site, {recursive: true, force: true});
+  for (const file of PUBLISH) {
+    fs.mkdirSync(path.dirname(path.join(site, file)), {recursive: true});
+    fs.copyFileSync(path.join(APP, file), path.join(site, file));
+  }
+  const total = PUBLISH.reduce((sum, file) => sum + fs.statSync(path.join(site, file)).size, 0);
+  console.log(`${path.relative(process.cwd(), site) || site}: ${PUBLISH.length} files, ${(total / 1024).toFixed(0)} KB, ready to publish`);
+}

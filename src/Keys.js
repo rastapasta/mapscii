@@ -68,7 +68,7 @@ class Keys {
       const shown = key ? `set (${key.slice(0, 4)}…${key.slice(-4)})` : 'not set';
       return `${service.padEnd(10)} ${shown.padEnd(18)} ${info.what}${key ? '' : ` - sign up at ${info.signUp}`}`;
     });
-    return lines.join('\n') + `\n\nKeys are kept in ${this.file} (readable only by you). Set one with: mapscii --set-key tomtom=YOUR_KEY`;
+    return lines.join('\n') + `\n\nKeys are kept in ${this.file} (readable only by you). Set one with: mapscii --set-key tomtom=<YOUR_KEY>`;
   }
 }
 

@@ -19,6 +19,11 @@ const config = require('./src/config');
 const Mapscii = require('./src/Mapscii');
 const TileSource = require('./src/TileSource');
 const DataMeter = require('./src/DataMeter');
+const Phrases = require('./src/Phrases');
+
+// more languages for the directions: <code>.json files like those in src/languages
+Phrases.addFolder(path.join(TileSource.paths.config, 'languages'));
+const voicesDir = path.join(TileSource.paths.data, 'voices');
 
 // "--goto -33.86,151.21": keep the value with --goto so it isn't taken for an option
 const args = process.argv.slice(2);
@@ -116,8 +121,27 @@ const argv = require('yargs')
     type: 'string',
   })
   .option('route', {
-    description: 'Show the way along the roads: "from to destination", e.g. "Office to Alexanderplatz"',
+    description: 'Show the way along the roads: "from to destination", with stops on the way as more "to"s, e.g. "Office to Pharmacy to Alexanderplatz"',
     type: 'string',
+  })
+  .option('prefer', {
+    description: 'With --route, --navigate and r in the map: the fastest or the shortest way',
+    choices: ['fastest', 'shortest'],
+    default: 'fastest',
+  })
+  .option('alternatives', {
+    description: 'With --route: also show up to this many other ways (w in the map switches between them)',
+    type: 'number',
+    default: 2,
+  })
+  .option('fuel-price', {
+    description: 'The price of a litre of fuel, for the fuel cost of a route (e.g. 15.9); --currency names the money',
+    type: 'number',
+  })
+  .option('currency', {
+    description: 'The currency of --fuel-price, e.g. GHS or XAF',
+    type: 'string',
+    default: '',
   })
   .option('navigate', {
     description: 'With --gps: navigate to a place (coordinates, a plus code, a saved place or a name), live from the GPS position',
@@ -128,9 +152,38 @@ const argv = require('yargs')
     type: 'boolean',
     default: true,
   })
+  .option('language', {
+    description: `The language of the directions and the voice (u in the map switches): ${Object.entries(Phrases.LANGUAGES).map(([code, L]) => `${code} ${L.name}`).join(', ')}`,
+    choices: Object.keys(Phrases.LANGUAGES),
+    default: 'en',
+  })
+  .option('voices', {
+    description: 'List the languages and their voices; with a language (--voices en), every Piper voice there is for it',
+    type: 'string',
+  })
+  .option('voice-model', {
+    description: 'With --install-voice: a particular Piper voice (see --voices en), e.g. en_US-ryan-high',
+    type: 'string',
+  })
+  .option('use-voice', {
+    description: 'Speak a language with this installed Piper voice from now on, e.g. --use-voice en_US-ryan-high',
+    type: 'string',
+  })
+  .option('record-voice', {
+    description: 'Record your own voice for the directions in a language, phrase by phrase, e.g. --record-voice pcm (a microphone; --voice-phrases lists the phrases instead)',
+    type: 'string',
+  })
+  .option('voice-phrases', {
+    description: 'List the phrases of a recorded voice and their file names, to record them elsewhere (e.g. on a phone)',
+    type: 'string',
+  })
+  .option('install-voice', {
+    description: 'Download Piper and the best natural voice for a language, e.g. --install-voice en (about 110 MB for a high-quality voice, else 60 MB; 25 MB for Piper once)',
+    type: 'string',
+  })
   .option('by', {
-    description: 'With --route and --navigate (and r in the map): by car, bike or foot',
-    choices: ['car', 'bike', 'foot'],
+    description: 'With --route and --navigate (and r in the map; b there switches): by car, moto (motorcycle, also motorcycle taxis), bike or foot',
+    choices: ['car', 'moto', 'bike', 'foot'],
     default: 'car',
   })
   .option('layers', {
@@ -142,12 +195,17 @@ const argv = require('yargs')
     type: 'boolean',
   })
   .option('set-key', {
-    description: 'Set an API key, e.g. --set-key tomtom=YOUR_KEY (services: aisstream, tomtom, firms; an empty key removes it)',
+    description: 'Set an API key, e.g. --set-key tomtom=<YOUR_KEY> (services: aisstream, tomtom, firms; an empty key removes it)',
     type: 'string',
   })
   .option('view', {
     description: 'Start in a view (v in the map cycles them): map, satellite, hybrid (satellite with roads), relief or 3d',
     choices: ['map', 'satellite', 'hybrid', 'relief', '3d'],
+  })
+  .option('graphics', {
+    description: 'Show the views as images at the screen\'s full resolution, where the terminal can: auto (find out), kitty, sixel, iterm, or off (two colours a character)',
+    choices: ['auto', 'kitty', 'sixel', 'iterm', 'off'],
+    default: 'auto',
   })
   .option('picture-detail', {
     description: 'How sharp the pictures of the views are: low (a quarter of the data of normal), normal, or high (four times the data)',
@@ -168,6 +226,11 @@ const argv = require('yargs')
     description: 'Activate headless mode',
     default: config.headless,
     type: 'boolean',
+  })
+  .option('auto-source', {
+    description: 'Where the map has few details, try the other map (mapscii.me or OpenFreeMap) by itself (--no-auto-source: never)',
+    type: 'boolean',
+    default: true,
   })
   .option('tile_source', {
     alias: 'tileSource',
@@ -246,6 +309,26 @@ if (!fs.existsSync(argv.style_file)) {
 
 const SavedPlaces = require('./src/SavedPlaces');
 const savedPlacesFile = path.join(TileSource.paths.config, 'places.txt');
+// road reports (x in the map, tools/reports): floods, blocked roads... that routes avoid
+const reportsFile = process.env.MAPSCII_REPORTS || path.join(TileSource.paths.data, 'reports.geojson');
+
+// The roads people added to the map (see MapEdits), for routes
+function addedRoads() {
+  try {
+    return new (require('./src/MapEdits'))(process.env.MAPSCII_EDITS || path.join(TileSource.paths.data, 'map-additions.geojson')).roads();
+  } catch (error) {
+    return [];
+  }
+}
+
+// The places a route by this way of travelling avoids, from the road reports
+function reportsToAvoid(mode) {
+  try {
+    return new (require('./src/Reports'))(reportsFile).avoid(mode);
+  } catch (error) {
+    return [];
+  }
+}
 
 let marker = null;
 if (argv.goto !== undefined) {
@@ -302,37 +385,45 @@ if (argv.gpx) {
 
 const routeOverlays = [];
 let routeSummary = '';
+let routePlan = null;
 // Plans the route of --route ("A to B")
 async function planRoute() {
-  const m = String(argv.route).match(/^(.+?)\s+to\s+(.+)$/i);
-  if (!m) {
-    fail('--route: "from to destination", e.g. --route "Office to Alexanderplatz"');
+  const parts = String(argv.route).split(/\s+to\s+/i).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) {
+    fail('--route: "from to destination", e.g. --route "Office to Alexanderplatz" (more "to"s add stops)');
   }
   const resolve = require('./src/resolvePlace');
   const opts = {savedPlaces: new SavedPlaces(savedPlacesFile), placeIndex: openPlaceIndex()};
-  let a;
-  let b;
+  let places;
   try {
-    a = resolve(m[1], opts);
-    b = resolve(m[2], opts);
+    places = parts.map((text) => Object.assign({name: text}, resolve(text, opts)));
   } catch (error) {
     fail(`--route: ${error.message}`);
   }
+  const a = places[0];
+  const b = places[places.length - 1];
   const Router = require('./src/Router');
+  const Trip = require('./src/Trip');
   const tileSource = new TileSource();
   await tileSource.init(argv.tile_source);
   process.stderr.write('Reading the roads for the route...');
   let result;
   try {
-    result = await new Router(tileSource).route(a, b, {mode: argv.by});
+    result = await new Router(tileSource).route(a, b, {
+      mode: argv.by, prefer: argv.prefer, via: places.slice(1, -1), avoid: reportsToAvoid(argv.by), roads: addedRoads(),
+      alternatives: Math.max(0, Math.min(3, argv.alternatives || 0)),
+    });
   } catch (error) {
     fail(`\n--route: ${error.message}`);
   }
   await tileSource.flushWrites();
   process.stderr.write('\n');
-  routeOverlays.push({lines: [result.points], points: [{lat: a.lat, lon: a.lon, name: a.name || m[1]}], color: config.routeColor});
-  const minutes = result.minutes < 90 ? `${Math.max(1, Math.round(result.minutes))} min` : `${Math.floor(result.minutes / 60)} h ${Math.round(result.minutes % 60)} min`;
-  routeSummary = `route ${result.km < 10 ? result.km.toFixed(1) : Math.round(result.km)} km, about ${minutes} by ${argv.by} (an estimate: see tools/routing)`;
+  // the other ways first, so the chosen one is drawn over them
+  for (const other of result.alternatives) routeOverlays.push({lines: [other.points], color: config.alternativeColor});
+  routeOverlays.push({lines: [result.points], points: places.slice(0, -1).map((p, i) => ({lat: p.lat, lon: p.lon, name: i ? `${i}. ${p.name}` : p.name})), color: config.routeColor, route: true, width: 2});
+  const trust = Trip.confidence(result, {source: tileSource.tileUrl || argv.tile_source});
+  routeSummary = `route ${Trip.summary(result, {fuelPrice: argv['fuel-price'], currency: argv.currency})}${result.alternatives.length ? ` (+${result.alternatives.length} other way${result.alternatives.length === 1 ? '' : 's'})` : ''}; confidence ${trust.level}`;
+  routePlan = {result, places};
   if (!marker) marker = {lat: b.lat, lon: b.lon};
   if (!positionGiven()) {
     const box = require('./src/Gpx').bounds(result.points);
@@ -354,21 +445,32 @@ const options = {
   headless: argv.headless,
   prefetch: argv.prefetch,
   source: argv.tile_source,
+  autoSource: argv['auto-source'],
+  graphics: argv.graphics,
   styleFile: argv.style_file,
   marker,
   savedPlacesFile,
+  recentPlacesFile: path.join(TileSource.paths.config, 'recent.txt'),
   overlays,
   overlaySummary: summaries.join(', '),
   gpsUrl: argv.gps === undefined ? null : (argv.gps || 'http://localhost:2948').replace(/^(?!https?:\/\/)/, 'http://'),
   gpsZoomIn: argv.gps !== undefined && !positionGiven(),
   navigateBy: argv.by,
+  navigatePrefer: argv.prefer,
+  voiceLanguage: argv.language,
+  voicesDir,
+  recordingsDir: path.join(voicesDir, 'recordings'),
+  reportsFile,
+  editsFile: process.env.MAPSCII_EDITS || path.join(TileSource.paths.data, 'map-additions.geojson'),
+  fuelPrice: argv['fuel-price'],
+  currency: argv.currency,
   voice: argv.voice,
   fleetUrl: argv.fleet === undefined ? null : (argv.fleet || 'http://localhost:2950').replace(/^(?!https?:\/\/)/, 'http://'),
   // config.layers is something else: the map's name layers
   liveLayers: argv.layers === undefined ? null : (argv.layers === 'none' ? [] : checkLayers(String(argv.layers).split(',').map((s) => s.trim()).filter(Boolean))),
   layersFile: path.join(TileSource.paths.config, 'layers.json'),
   keysFile: path.join(TileSource.paths.config, 'keys.json'),
-  liveCacheDir: path.join(TileSource.paths.cache, 'live'),
+  liveCacheDir: process.env.MAPSCII_LIVE_CACHE || path.join(TileSource.paths.cache, 'live'),
   pictureCacheDir: path.join(TileSource.paths.cache, 'pictures'),
   view: argv.view,
   notesFile: argv.notes || process.env.MAPSCII_NOTES || path.join(TileSource.paths.data, 'notes.geojson'),
@@ -393,6 +495,40 @@ setInterval(() => TileSource.meter.save(), 30000).unref();
 if (argv.usage) {
   console.log(DataMeter.report(usageFile));
   process.exit(0);
+} else if (argv.voices !== undefined) {
+  if (argv.voices) {
+    if (!Phrases.LANGUAGES[argv.voices]) fail(`--voices: no language "${argv.voices}"`);
+    require('./src/VoiceInstaller').models(argv.voices, voicesDir).then((text) => {
+      console.log(text);
+      process.exit(0);
+    }, (error) => fail(`--voices: ${error.message}`));
+  } else {
+    console.log(require('./src/VoiceInstaller').report(voicesDir));
+    process.exit(0);
+  }
+} else if (argv['use-voice'] !== undefined) {
+  try {
+    const code = require('./src/Voice').choose(voicesDir, argv['use-voice']);
+    console.log(`The directions in ${Phrases.lang(code).name} are spoken with ${argv['use-voice']} from now on.`);
+    process.exit(0);
+  } catch (error) {
+    fail(`--use-voice: ${error.message}`);
+  }
+} else if (argv['voice-phrases'] !== undefined) {
+  if (!Phrases.LANGUAGES[argv['voice-phrases']]) fail(`--voice-phrases: no language "${argv['voice-phrases']}"`);
+  console.log(require('./src/VoiceRecorder').list(argv['voice-phrases'], path.join(voicesDir, 'recordings')));
+  process.exit(0);
+} else if (argv['record-voice'] !== undefined) {
+  if (!Phrases.LANGUAGES[argv['record-voice']]) fail(`--record-voice: no language "${argv['record-voice']}"`);
+  require('./src/VoiceRecorder').record(argv['record-voice'], path.join(voicesDir, 'recordings')).then((n) => {
+    console.log(`\n${n} phrase${n === 1 ? '' : 's'} recorded. The directions in ${Phrases.lang(argv['record-voice']).name} use them where every piece of a sentence is recorded.`);
+    process.exit(0);
+  }, (error) => fail(`--record-voice: ${error.message}`));
+} else if (argv['install-voice'] !== undefined) {
+  require('./src/VoiceInstaller').install(argv['install-voice'], voicesDir, console.log, argv['voice-model']).then((key) => {
+    console.log(`Installed ${key}: the directions in ${Phrases.lang(argv['install-voice']).name} now use it (${DataMeter.format(TileSource.meter.sessionBytes())} downloaded).`);
+    process.exit(0);
+  }, (error) => fail(`--install-voice: ${error.message}`));
 } else if (argv.export !== undefined) {
   withRoute().then(runExport).catch((err) => fail(`Could not export the map: ${err.message}`));
 } else if (argv.print !== undefined) {
@@ -401,7 +537,7 @@ if (argv.usage) {
   const keys = new (require('./src/Keys'))(path.join(TileSource.paths.config, 'keys.json'));
   if (argv['set-key'] !== undefined) {
     const m = String(argv['set-key']).match(/^(\w+)=(.*)$/);
-    if (!m) fail('--set-key service=KEY, e.g. --set-key tomtom=abc123...');
+    if (!m) fail('--set-key service=<KEY>, e.g. --set-key tomtom=<YOUR_KEY>');
     let removed = false;
     try {
       if (m[2] === '') removed = keys.remove(m[1]);
@@ -469,8 +605,9 @@ async function withRoute() {
   await planRoute();
   Object.assign(options, {
     initialLat: argv.latitude, initialLon: argv.longitude, initialZoom: argv.zoom, marker,
-    overlays: routeOverlays.concat(overlays),
-    overlaySummary: [routeSummary, options.overlaySummary].filter(Boolean).join(', '),
+    // the map draws the route itself, so w can switch between its ways; prints and exports get it drawn
+    overlays: argv.print !== undefined || argv.export !== undefined ? routeOverlays.concat(overlays) : overlays, routePlan,
+    overlaySummary: [routeSummary, routePlan && routePlan.result.alternatives.length ? 'w: other ways' : '', options.overlaySummary].filter(Boolean).join(', '),
   });
 }
 
@@ -539,13 +676,20 @@ function runFind() {
     fail(`Search is not available: ${err.message}`);
   }
   const near = positionGiven() ? {lat: argv.latitude, lon: argv.longitude} : null;
-  const results = new SavedPlaces(savedPlacesFile).search(argv.find).concat(index.search(argv.find, {near, limit: 20})).slice(0, 20);
+  let added = [];
+  try {
+    added = new (require('./src/MapEdits'))(process.env.MAPSCII_EDITS || path.join(TileSource.paths.data, 'map-additions.geojson')).search(argv.find, near);
+  } catch (error) {
+    added = [];
+  }
+  const results = new SavedPlaces(savedPlacesFile).search(argv.find).concat(added, index.search(argv.find, {near, limit: 20}))
+    .sort((a, b) => (a.km !== undefined && b.km !== undefined ? a.km - b.km : 0)).slice(0, 20);
   if (!results.length) {
     console.error(`No "${argv.find}" in the ${index.size()} names of the maps seen so far (add more with --index).`);
     process.exit(1);
   }
   for (const place of results) {
-    console.log(`${place.name}  (${place.kind})  ${+place.lat.toFixed(5)}, ${+place.lon.toFixed(5)}  zoom ${place.zoom}`);
+    console.log(`${place.name}  (${place.kind}${place.km !== undefined ? `, ${require('./src/utils').formatKm(place.km)}` : ''})  ${+place.lat.toFixed(5)}, ${+place.lon.toFixed(5)}  zoom ${place.zoom}`);
   }
   process.exit(0);
 }

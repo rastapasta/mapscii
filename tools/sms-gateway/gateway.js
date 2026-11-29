@@ -54,6 +54,7 @@ const answers = new Answers({
   savedPlaces: new SavedPlaces(path.join(paths.config, 'places.txt')),
   fieldNotes: new FieldNotes(argv.notes),
   notesFrom: list(argv['notes-from']),
+  reports: new (require('../../src/Reports'))(process.env.MAPSCII_REPORTS || path.join(paths.data, 'reports.geojson')),
 });
 ready.then((ok) => {
   if (ok) answers.router = new Router(tileSource);

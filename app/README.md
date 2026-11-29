@@ -42,19 +42,25 @@ app and the cached map tiles are served).
 
 | | |
 |---|---|
-| Moving | drag, pinch, double tap, + and −, the mouse wheel |
-| Looks | ▦ Terminal: MapSCII's cells, with Braille as real dots; ◫ Sharp: the paper map of the SVG export |
-| Views | Map, Satellite, Hybrid, Relief, 3D (⟲ ⟳ turn, Photo for satellite colours); pictures are drawn finer than the cells, smoothed |
-| Position | ◎ asks for the GPS, centres the map and follows you until you drag; a lost signal keeps the last position |
-| Search | names as you type (from the maps seen, like / in MapSCII, kept on the phone), coordinates, plus codes, map links |
-| Routes | pick a search result or long-press the map for a destination, choose car, bike or foot, press Route |
-| Navigation | with ◎ on: the next turn in a banner, the way ahead as a blue line, a new route when you leave it, the screen kept on; the turns spoken with the phone's own voice (🔊 / 🔇) |
-| Live layers (☰) | satellites (the ISS and its orbit), earthquakes, the weather; they keep their last data offline. Aircraft come with the APK: their servers don't let browser apps in |
-| Notes (☰) | a note at the 📍, your position or the middle; listed, found by search, exported as MapSCII's `notes.geojson` or as GPX, through the phone's share sheet |
-| Your track (☰) | records the way you go (a point every 5 m or more) and saves it as GPX |
-| Files (☰) | open GPX tracks and waypoints to show them; open a `notes.geojson` (from MapSCII or another phone) to merge its notes |
-| Offline | the app itself, and every tile and picture seen, stay on the phone |
-| Remembered | the place, zoom, view and look |
+| Moving | drag, pinch, + and −, the mouse wheel; a double tap pins the place there ("Go here" or "Start here") |
+| Map buttons | in a drawer at the top right (its arrow drops them down and folds them up): settings, map sheet, Dots/Sharp, zoom, position, note, missing place, track |
+| Looks | Dots: MapSCII's cells, with Braille as real dots; Sharp: the paper map of the SVG export |
+| Map sheet (layers button) | the map type (Map, Satellite, Hybrid, Relief, each explained); on the dots: how many names (few, balanced, all), what the dot colours mean, and explore by touch; the live layers. The 3D view is left out of the app for now; its code stays |
+| Explore by touch | a finger over the map hears the names of the streets and places under it and feels a buzz on the lines; two fingers still move the map |
+| Position | ◎ asks for the GPS, centres the map and follows you until you drag; if it isn't allowed, a card explains how to allow it |
+| Search | "Where to?": before typing, kinds of places (fuel, pharmacy, hospital...), Home and Work, saved places and recent searches; as you type, the places in the maps seen, then (with internet) places all over the world (Photon, OpenStreetMap data); coordinates, plus codes, map links |
+| Routes | Directions, then a tap where to go (or a search result, a double tap, a long press); the trip preview shows where from (or "Pick on map"), car, moto, bike or walk, the ways to choose with time, distance, arrival, fuel and confidence, then Start; road reports and added roads are taken into account |
+| Navigation | after Start, with ◎: the next turn in a banner with its picture, the way ahead as a bold magenta line, a new route when you leave it, the screen kept on (or the battery saver); the turns spoken in the language chosen, with the phone's voices |
+| Road reports (+ button) | flood, blocked road, broken bridge, accident, works, pothole, mud, jam, checkpoint, danger, in two taps; confirm or clear those nearby |
+| Weather | the weather chip under the search: tap it to switch the weather on, tap again to unfold the full report (now, wind, humidity, today, sun, the next hours) |
+| Live layers | satellites (the ISS and its orbit), earthquakes, the weather; they keep their last data offline. Aircraft come with the APK: their servers don't let browser apps in |
+| Notes (note button) | written like a message, with emoji, photos, videos, songs, voice notes, PDFs and any file (kept in the phone's IndexedDB); shown on the map as sticky notes; exported as MapSCII's `notes.geojson` or as GPX (the files stay on the phone) |
+| Your track (track button) | records the way you go and saves it as GPX, or adds it to the map as a road |
+| Files (Settings) | open GPX tracks and waypoints to show them; open GeoJSON notes, reports or map additions from MapSCII or another phone to merge them |
+| Offline maps (Settings) | download the area on the screen (an estimate of its size first); its streets, places and names stay on the phone until removed, for the map, search and routes without internet; a "No internet" sign says when the phone is offline |
+| Remembered | the place, zoom, view and look, the settings, saved and recent places, recent searches |
+| Preferences (☰) | theme, routes (fastest or shortest), names on the map in a language, directions and voice, battery saver |
+| Settings (gear) | how to use Dotpath, offline maps, share and SOS, saved notes and places, files, about |
 
 ## Data
 
@@ -67,7 +73,7 @@ version's measurements).
 ## Not yet
 
 Names of places not seen yet (MapSCII only knows the maps it has shown),
-aircraft (needs the APK), a picture-detail setting, and the APK. Routes download the map tiles
+aircraft (needs the APK), and the APK (with MapLibre). Routes download the map tiles
 along the way (zoom 14 for short trips, coarser for long ones), so a first long
 route costs data.
 
@@ -75,7 +81,14 @@ route costs data.
 
     npm run app:build        # app/dist/app.js and app/dist/LICENSES.txt
 
-`scripts/build-app.js` bundles the code with no extra tools. `scripts/app-check.js`
+    npm run app:site         # also app/site/: only the files to publish
+
+`scripts/build-app.js` bundles the code with no extra tools. To publish, copy
+the contents of `app/site/` to any static https host; nothing runs on the
+server. The app then installs from Chrome ("Install app"), works offline after
+the first visit, and updates itself on the next start after a new version is
+published (a slow network doesn't hold it up: after 4 seconds the copy on the
+phone is used). `scripts/app-check.js`
 tries the app in a headless Chrome at phone size (taps, drags, a simulated GPS
 position) and saves screenshots.
 
@@ -83,17 +96,17 @@ position) and saves screenshots.
 
     npm test                                   # includes the app's parts (app/src/app.spec.js)
     node scripts/serve-app.js &
-    node scripts/app-check.js /tmp/shots "?local&lat=5.5502&lon=-0.205&zoom=14&debug" app/tests/suite.js
+    TEST_PLACE=rio node scripts/app-check.js /tmp/shots "?local&lat=-22.9711&lon=-43.1822&zoom=14&debug" app/tests/suite.js
 
 `app/tests/offline.js` loads the app, cuts the network and opens it again: it
 starts from the phone, with the map seen before.
 
 The suite (`app/tests/suite.js`) uses the app as a person would on a phone,
-offline, around central Accra: every view and look, gestures, search, routes,
+offline, at a place set by `TEST_PLACE` (`rio`, Copacabana, or `accra`): every view and look, gestures, search, routes,
 navigation to arrival, notes, files (also broken ones and a 20,000-point
 track), the track, what is remembered after closing, four screen sizes, the
 live layers without a connection, the poles and the date line, and 400 random
-actions. It needs Chrome, and the tiles MapSCII has on disk for Accra.
+actions. It needs Chrome, and the tiles MapSCII has on disk for that place.
 
 ## Credits
 

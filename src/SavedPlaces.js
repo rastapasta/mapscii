@@ -74,6 +74,17 @@ class SavedPlaces {
     return {name: clean, lat, lon, zoom};
   }
 
+  // Remembers a place as the newest of at most max (recent trips): one of the same name moves to the end
+  remember(name, lat, lon, zoom, max = 20) {
+    const kept = this.list().filter((p) => PlaceIndex.normalize(p.name) !== PlaceIndex.normalize(name)).slice(-(max - 1));
+    const line = (p) => `${String(p.name).replace(/[=\r\n#]/g, ' ').replace(/\s+/g, ' ').trim()} = ${+p.lat.toFixed(6)}, ${+p.lon.toFixed(6)}${p.zoom !== undefined ? ` z${+p.zoom.toFixed(1)}` : ''}`;
+    const text = ['# MapSCII recent places, the newest last', ...kept.map(line), line({name, lat, lon, zoom})].join('\n') + '\n';
+    fs.mkdirSync(path.dirname(this.file), {recursive: true});
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, this.file);
+  }
+
   // Saved places matching a search, best first
   search(text) {
     const query = PlaceIndex.normalize(text);

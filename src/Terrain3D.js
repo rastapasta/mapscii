@@ -43,10 +43,12 @@ function render(buffer, {center, zoom, heading = 0, terrain, tint, columns, rows
   // photo colour, lit like the land; at most 4 zoom levels finer than the elevation
   const photo = (wx, wy, d, h, light) => {
     const zi = Math.max(z, Math.min(imagery.maxZoom, z + 4, Math.round(Math.log2(metresPerWorld / (256 * d * 0.006))) + detail));
-    const c = imagery.rgbAt(wx, wy, zi);
+    const c = imagery.rgbAt(wx, wy, zi, columns > 400);
     if (c === -1) return tint(h, light);
     return h < 0 ? c : mix(0, c, light / 0.9);
   };
+  // steps along each line of sight: finer for a taller picture (an image at the screen's resolution)
+  const grow = 1 + 0.012 * Math.max(0.25, Math.min(1, 240 / height));
   let missing = 0;
   for (let x = 0; x < width; x++) {
     const angle = dir + (x / width - 0.5) * fov;
@@ -56,7 +58,9 @@ function render(buffer, {center, zoom, heading = 0, terrain, tint, columns, rows
     // fill each column from the bottom, above the highest point so far
     let lowest = height;
     const missingBefore = missing;
-    for (let d = near; d < far && lowest > 0; d *= 1.012) {
+    // the colour of the last step drawn: a slope rising towards the eye blends from it, not one colour stretched
+    let below = null;
+    for (let d = near; d < far && lowest > 0; d *= grow) {
       const wx = c.x + ex * d;
       const wy = c.y + ny * d;
       // past a quarter of the distance, coarser tiles: a quarter of the data
@@ -81,8 +85,13 @@ function render(buffer, {center, zoom, heading = 0, terrain, tint, columns, rows
         const light = h < 0 ? 0.85 : Math.min(1.3, 0.45 + 0.45 * facing / Math.SQRT1_2);
         const fade = Math.min(1, Math.pow(d / far, 2));
         const colour = mix(imagery ? photo(wx, wy, d, h, light) : tint(h, light), haze, fade * 0.75);
-        for (let yy = Math.max(0, y); yy < lowest; yy++) pixels[yy * width + x] = colour;
-        lowest = Math.max(0, y);
+        const top = Math.max(0, y);
+        const span = lowest - top;
+        for (let yy = top; yy < lowest; yy++) {
+          pixels[yy * width + x] = below === null || span < 3 ? colour : mix(colour, below, (yy - top) / span);
+        }
+        below = colour;
+        lowest = top;
       }
     }
     // above the horizon: sky; below: unknown land or distant haze

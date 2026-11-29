@@ -173,10 +173,10 @@ class FleetServer {
   // The page shown in a browser: the devices and how to report
   _page(host) {
     const ago = (s) => s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
-    const rows = this.list().map((d) => `<tr${d.age > 600 ? ' class="old"' : ''}><td>${esc(d.name)}</td><td>${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</td><td>${d.speed !== undefined ? `${Math.round(d.speed)} km/h` : ''}</td><td>${ago(d.age)} ago</td><td><a href="https://www.openstreetmap.org/?mlat=${d.lat}&amp;mlon=${d.lon}#map=16/${d.lat}/${d.lon}">map</a></td></tr>`).join('');
+    const rows = this.list().map((d) => `<tr${d.sos ? ' class="sos"' : d.age > 600 ? ' class="old"' : ''}><td>${d.sos ? '<b>SOS</b> ' : ''}${esc(d.name)}</td><td>${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</td><td>${d.speed !== undefined ? `${Math.round(d.speed)} km/h` : ''}</td><td>${ago(d.age)} ago</td><td><a href="https://www.openstreetmap.org/?mlat=${d.lat}&amp;mlon=${d.lon}#map=16/${d.lat}/${d.lon}">map</a></td></tr>`).join('');
     const token = this.token ? '&amp;token=YOUR-TOKEN' : '';
     return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>Fleet</title>
-<style>body{font:15px/1.5 system-ui,sans-serif;max-width:50em;margin:1.5em auto;padding:0 1em}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:4px 8px;border-bottom:1px solid #ddd}.old{color:#999}code{background:#eee;padding:.1em .3em;word-break:break-all}</style>
+<style>body{font:15px/1.5 system-ui,sans-serif;max-width:50em;margin:1.5em auto;padding:0 1em}table{border-collapse:collapse;width:100%}.sos{background:#fdd;color:#900}td,th{text-align:left;padding:4px 8px;border-bottom:1px solid #ddd}.old{color:#999}code{background:#eee;padding:.1em .3em;word-break:break-all}</style>
 <h1>Fleet: ${this.devices.size} device${this.devices.size === 1 ? '' : 's'}</h1>
 <table><tr><th>Device</th><th>Position</th><th>Speed</th><th>Last heard</th><th></th></tr>${rows}</table>
 <h2>Adding a device</h2>

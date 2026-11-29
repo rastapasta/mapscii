@@ -152,7 +152,8 @@ The [SMS gateway](tools/sms-gateway/README.md) answers text messages about place
 
 Every map MapSCII shows adds its names (towns, stations, sights, streets) to a search index on the disk, so they can be found later without a connection:
 
-* Press **/** in the map and type a name: accents and case don't matter ("lodz" finds Łódź). **Tab** shows the next match, **Enter** goes there.
+* Press **/** in the map and type a name: accents, case and small typos don't matter ("lodz" finds Łódź, "makloa" finds Makola Market). **Tab** shows the next match, **Enter** goes there. With nothing typed, **/** offers Home, Work and your recent destinations.
+* Kinds of places, in English, French or Pidgin words: `pharmacy near me`, `fuel near Makola`, `chop bar`, `station service`.
 * `mapscii --find "Kazan"` prints the matches, `mapscii --goto Kazan` starts there.
 * `mapscii --index` adds every name in the disk cache (or in a map pack given with `--tile_source`) at once.
 
@@ -186,7 +187,7 @@ With the GPS bridge (a USB GPS, gpsd, or a phone on the same network), `mapscii 
 
 ## Routes
 
-`mapscii --route "Office to Berliner Dom" --by foot` shows the way along the roads, with its length and time in the footer; the [routing tool](tools/routing/README.md) prints the directions. It works offline from the map tiles, so it knows no one-way streets or traffic: an estimate, not a navigation system.
+`mapscii --route "Office to Berliner Dom" --by foot` shows the way along the roads, with its length, time, arrival and how far to trust it in the footer; the [routing tool](tools/routing/README.md) prints the directions. By car, motorcycle (`--by moto`, also along tracks), bike or on foot; the fastest or the shortest way (`--prefer shortest`); stops on the way (`"Office to Pharmacy to Berliner Dom"`); other ways that differ (**w** switches); fuel and its cost (`--fuel-price`). Turns name the landmarks there ("at AP filling station"), and road reports (floods, blocked roads, potholes: **x** in the map) are avoided. It works offline from the map tiles, so it knows no turn restrictions or traffic: an estimate, not a navigation system.
 
 ## Live layers
 
@@ -214,7 +215,7 @@ With a live GPS position (`--gps`, see the GPS bridge), MapSCII navigates: `maps
 
 ## API keys
 
-Ships, live traffic and fires need free keys: `mapscii --keys` shows which are set and where to sign up, `mapscii --set-key tomtom=YOUR_KEY` sets one (kept in a file only you can read).
+Ships, live traffic and fires need free keys: `mapscii --keys` shows which are set and where to sign up, `mapscii --set-key tomtom=<YOUR_KEY>` sets one (kept in a file only you can read).
 
 ## Fleets
 
@@ -230,9 +231,16 @@ Ships, live traffic and fires need free keys: `mapscii --keys` shows which are s
 * Press **a** or **z** to zoom in and out
 * Press **g** to go to coordinates (see below), **Esc** to remove the marker again
 * Press **/** to search places, **s** to save the place, **m** to add a field note, **f** to follow the GPS position (see below)
+* Right-click (or **A**, then **B** where you want to go) to pin a start and a destination: the route comes at once; **b** plans it for another way of travelling
+* Press **r** for the way to the marked place, **w** for another way, **b** to travel by car, motorcycle, bike or on foot, **u** for directions in another of 49 languages (`mapscii --install-voice fr` adds a natural Piper voice, `mapscii --record-voice pcm` records your own)
+* Press **x** to report a flood, a blocked road or potholes, or to add a missing place (`add Name (kind)`) or road (`add road`, from your GPS track; see the [map additions tool](tools/map-edits/README.md)), **e** to share where you are (type SOS first to call for help), **d** for day or night colours
 * Long names are shortened with "…": press **n** (next) or **p** (previous) to show the names on the screen in full one after another, **Esc** to shorten it again - or click on a name
 * Press **c** to switch to block character mode
 * Press **q** to quit
+
+## Full resolution
+
+Where the terminal can show images (kitty, WezTerm, Ghostty, Konsole, xterm, foot, Windows Terminal, iTerm2, VS Code with images on), the satellite, hybrid, relief and 3D views are drawn as images at the screen's own resolution instead of two colours a character; names and markers stay text. `--graphics off` keeps the characters.
 
 ## Mouse control
 

@@ -162,6 +162,31 @@ class Traffic extends Layer {
     return line.level < 0.4 ? 'jam' : line.level < 0.75 ? 'slow' : 'free';
   }
 
+  // Where routes should go slower: [{lat, lon, km, factor, blocked}] about every 40 m along jammed, slow and closed
+  // roads, from traffic at most 15 minutes old. Motorcycles get through jams better; walkers and bikes aren't slowed.
+  avoid(mode = 'car') {
+    if ((mode !== 'car' && mode !== 'moto') || !this.updated || Date.now() - this.updated > 15 * 60000) return [];
+    const spots = [];
+    for (const line of this.flow) {
+      const cls = Traffic.classOf(line);
+      if (cls === 'free') continue;
+      const slow = cls === 'jam' ? Math.min(5, 1 / Math.max(0.2, line.level)) : 1.5;
+      const spot = {km: 0.015, blocked: cls === 'closed', factor: cls === 'closed' ? Infinity : mode === 'moto' ? Math.sqrt(slow) : slow};
+      for (let i = 0; i < line.points.length; i++) {
+        const p = line.points[i];
+        const next = line.points[i + 1];
+        const pieces = next ? Math.max(1, Math.ceil(Gpx.length([p, next]) / 0.04)) : 1;
+        for (let j = 0; j < pieces; j++) {
+          const t = j / pieces;
+          spots.push(Object.assign({lat: p.lat + (next ? (next.lat - p.lat) * t : 0), lon: p.lon + (next ? (next.lon - p.lon) * t : 0)}, spot));
+        }
+      }
+    }
+    // (roads TomTom reports closed, where the flow doesn't say so)
+    for (const i of this.incidents) if (i.kind === 'road closed') spots.push({lat: i.lat, lon: i.lon, km: 0.03, blocked: true, factor: Infinity});
+    return spots.slice(0, 50000);
+  }
+
   // Roads coloured by flow, and a sign per incident
   overlays() {
     // old traffic would mislead

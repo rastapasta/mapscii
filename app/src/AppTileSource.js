@@ -5,6 +5,8 @@ const Net = require('../../src/Net');
 const {gunzipBytes} = require('./shims/zlib');
 
 const CACHE = 'map-tiles-v1';
+// the areas downloaded to use offline: kept until removed (not trimmed like the tiles seen)
+const AREAS = 'map-areas-v1';
 const MAX_DOWNLOADS = 6;
 const RETRY_AFTER = 10000;
 // tiles kept in Cache Storage, about 100-300 MB
@@ -34,13 +36,22 @@ class AppTileSource {
   // Reads the TileJSON, or its saved copy offline
   async init() {
     let tilejson;
+    // the saved copy at once (on a slow or weak link the map comes without waiting), a fresh one for next time
+    let copy = await loadCopy(this.tilejsonUrl);
     try {
-      tilejson = await Net.fetchJson(this.tilejsonUrl);
-      saveCopy(this.tilejsonUrl, JSON.stringify(tilejson));
+      tilejson = copy && JSON.parse(copy);
     } catch (error) {
-      const copy = await loadCopy(this.tilejsonUrl);
-      if (!copy) throw new Error(`can't reach the map server (${new URL(this.tilejsonUrl, location.href).host}), and no map was saved yet`);
-      tilejson = JSON.parse(copy);
+      copy = null;
+    }
+    if (tilejson && Array.isArray(tilejson.tiles) && tilejson.tiles.length) {
+      Net.fetchJson(this.tilejsonUrl).then((fresh) => saveCopy(this.tilejsonUrl, JSON.stringify(fresh)), () => null);
+    } else {
+      try {
+        tilejson = await Net.fetchJson(this.tilejsonUrl);
+        saveCopy(this.tilejsonUrl, JSON.stringify(tilejson));
+      } catch (error) {
+        throw new Error(`can't reach the map server (${new URL(this.tilejsonUrl, location.href).host}), and no map was saved yet`);
+      }
     }
     // only the part before {z} goes through URL, which would encode the braces
     const template = tilejson.tiles[0];
@@ -56,6 +67,12 @@ class AppTileSource {
   // The style, for indexing names by kind
   useStyler(styler) {
     this.styler = styler;
+  }
+
+  // Forgets the parsed tiles, so they are read again with a new style
+  restyle() {
+    this.cache.clear();
+    this.memoryUsed = 0;
   }
 
   // The deepest zoom level the source has tiles for
@@ -221,7 +238,7 @@ class AppTileSource {
 // absent in some private windows: then nothing is kept
 async function cached(url) {
   try {
-    const res = await (await caches.open(CACHE)).match(url);
+    const res = (await (await caches.open(CACHE)).match(url)) || (await (await caches.open(AREAS)).match(url));
     return res ? new Uint8Array(await res.arrayBuffer()) : null;
   } catch (error) {
     return null;
@@ -270,5 +287,41 @@ async function loadCopy(url) {
   }
 }
 
+// Downloads tiles [{z, x, y}] into the offline areas, a few at once; onProgress(done, total, bytes); stops when
+// cancelled() says so. Resolves with {done, bytes, failed}.
+AppTileSource.prototype.downloadArea = async function downloadArea(tiles, onProgress = () => null, cancelled = () => false) {
+  const cache = await caches.open(AREAS);
+  let done = 0;
+  let bytes = 0;
+  let failed = 0;
+  let next = 0;
+  const one = async () => {
+    while (next < tiles.length && !cancelled()) {
+      const {z, x, y} = tiles[next++];
+      const url = this.template.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+      try {
+        if (!(await cache.match(url))) {
+          const data = (await cached(url)) || await Net.fetchBuffer(url);
+          await cache.put(url, new Response(data));
+          bytes += data.length;
+        }
+      } catch (error) {
+        // (a tile the server doesn't have is sea or empty land)
+        if (error.status !== 404) failed++;
+      }
+      onProgress(++done, tiles.length, bytes);
+    }
+  };
+  await Promise.all(Array.from({length: MAX_DOWNLOADS}, one));
+  return {done, bytes, failed};
+};
+
+// Removes tiles of the offline areas (those no other area keeps)
+AppTileSource.prototype.removeArea = async function removeArea(tiles) {
+  const cache = await caches.open(AREAS);
+  for (const {z, x, y} of tiles) await cache.delete(this.template.replace('{z}', z).replace('{x}', x).replace('{y}', y));
+};
+
 AppTileSource.CACHE = CACHE;
+AppTileSource.AREAS = AREAS;
 module.exports = AppTileSource;

@@ -62,18 +62,50 @@ class AppPlaceIndex {
     return added;
   }
 
-  // As PlaceIndex.search: [{name, kind, lat, lon, zoom}]
-  search(text, {near = null, limit = 20} = {}) {
-    const query = PlaceIndex.normalize(text);
-    if (!query) return [];
+  // As PlaceIndex.search: [{name, kind, lat, lon, zoom, km}]
+  search(text, options = {}) {
+    return PlaceIndex.searchIndex(this, text, options);
+  }
+
+  // Names containing the query
+  _rows(query) {
     const rows = [];
     for (const row of this.rows.values()) {
       if (row.key.includes(query)) {
-        rows.push(row);
+        rows.push(Object.assign({}, row));
         if (rows.length >= 5000) break;
       }
     }
-    return PlaceIndex.best(rows, query, near, limit);
+    return rows;
+  }
+
+  // Names that may be the query with a typo (as PlaceIndex._typoRows)
+  _typoRows(query) {
+    const start = query.slice(0, 2);
+    const middle = query.slice(1, 4);
+    const rows = [];
+    for (const row of this.rows.values()) {
+      if (row.key.startsWith(start) || row.key.includes(' ' + start) || row.key.includes(middle)) {
+        rows.push(Object.assign({}, row));
+        if (rows.length >= 20000) break;
+      }
+    }
+    return rows;
+  }
+
+  // The town nearest a place within 30 km ({name, lat, lon}), or null
+  nearestTown(place) {
+    const rows = [];
+    for (const row of this.rows.values()) if (row.kind === 'city' || row.kind === 'town' || row.kind === 'village') rows.push(row);
+    const [town] = PlaceIndex.nearestRows(rows, place, 1);
+    return town && town.km <= 30 ? town : null;
+  }
+
+  // Places of a category nearest a place, within 50 km
+  nearestOf(category, place, limit = 8) {
+    const rows = [];
+    for (const row of this.rows.values()) if (row.category === category) rows.push(row);
+    return PlaceIndex.nearestRows(rows, place, limit).filter((row) => row.km <= 50);
   }
 
   // How many names the index has

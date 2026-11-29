@@ -35,12 +35,88 @@ class Renderer {
     this.tileSource = tileSource;
     this.labelBuffer = new LabelBuffer();
     this.expandedLabel = null;
+    // names of these style layers aren't written (null: all are)
+    this.hiddenLabels = null;
     this.overlays = [];
     this.view = 'map';
     this.rasters = {};
     this.shortenedLabels = [];
+    this.style = style;
     this.styler = new Styler(style);
     this.tileSource.useStyler(this.styler);
+    // {protocol, cellWidth, cellHeight}: the views are drawn as images at the screen's resolution (see Graphics)
+    this.graphics = null;
+  }
+
+  // A frame of a view as an image at the screen's resolution: a second renderer draws the picture, roads and
+  // routes a pixel to each pixel of the screen; the names and markers of this one go over it as text
+  async _pictureFrame(center, zoom) {
+    const g = this.graphics;
+    const columns = this.width / 2;
+    const rows = this.height / 4;
+    // as many picture pixels across a cell as the cell has screen pixels (at most 12: the terminal stretches it)
+    const k = Math.max(1, Math.min(12, g.cellWidth));
+    if (!this.picture) {
+      this.picture = new Renderer(this.output, this.tileSource, this.style);
+      this.picture.styler = this.styler;
+      this.tileSource.useStyler(this.styler);
+      this.picture.noFrame = true;
+      this.picture.skipLabels = true;
+      this.picture.smoothPictures = true;
+    }
+    // the view hasn't moved: at most a frame every 2 s (live layers redraw every second or two, and an image is
+    // a megabyte)
+    const key = `${center.lat},${center.lon},${zoom},${this.view},${this.width}x${this.height},${this.heading},${this.photo3d},${g.protocol}`;
+    const kept = this.lastPicture;
+    if (kept && kept.key === key && Date.now() - kept.at < 2000 && !this.missingTiles && !this.pendingPictures()) {
+      // (nothing sent: the screen keeps the last frame; a layer's change shows with the next one)
+      return '';
+    }
+    const pic = this.picture;
+    pic.tileSource = this.tileSource;
+    pic.styler = this.styler;
+    if (pic.width !== this.width * k || pic.height !== this.height * k) pic.setSize(this.width * k, this.height * k);
+    pic.tileZoomOffset = Math.log2(k);
+    pic.lineScale = Math.max(1, k * 0.8);
+    pic.setView(this.view, this.rasters);
+    pic.heading = this.heading;
+    pic.photo3d = this.photo3d;
+    pic.overlays = (this.overlays || []).map((o) => Object.assign({}, o, {points: [], width: (o.width || 1) * Math.max(1, Math.round(k / 3))}));
+    await pic.draw(center, zoom + Math.log2(k));
+    this.missingTiles = this.missingTiles || pic.missingTiles;
+    let image = pic.canvas.buffer.toRGBA();
+    // sixel is placed pixel for pixel: the image made as tall as the cells are
+    if (g.protocol === 'sixel' && (image.width !== columns * g.cellWidth || image.height !== rows * g.cellHeight)) image = resize(image, columns * g.cellWidth, rows * g.cellHeight);
+    const encoded = require('./Graphics').encode(g.protocol, image, columns, rows);
+    this.lastPicture = {key, at: Date.now()};
+    // (kitty keeps the text over its images: the names of the last frame are wiped first; elsewhere the image
+    // covers them)
+    let wipe = '';
+    if (g.protocol === 'kitty') for (let row = 1; row <= rows; row++) wipe += `\x1B[${row};1H\x1B[2K`;
+    const lines = this.terminal.SYNC_START + (this.lastDrawAt && !this.previousLines ? '' : this.terminal.CLEAR) + wipe + '\x1B[1;1H' +
+      encoded + this.canvas.buffer.textOver() + this.terminal.RESET + `\x1B[${rows + 1};1H`;
+    // (the map view's frame is drawn whole the next time)
+    this.previousLines = null;
+    return lines + this.terminal.SYNC_END;
+  }
+
+  // The zoom level of the map tiles for a zoom: a picture renderer drawing more pixels than the map (see
+  // tileZoomOffset) uses the map's tiles, not finer ones
+  _tileZoom(zoom) {
+    return utils.baseZoom(zoom - (this.tileZoomOffset || 0));
+  }
+
+  // How big a tile is drawn at a zoom, in pixels
+  _tileSize(zoom) {
+    return config.projectSize * Math.pow(2, zoom - this._tileZoom(zoom));
+  }
+
+  // Draws with another style from now on (tiles are read again with it)
+  setStyle(style) {
+    this.lastPicture = null;
+    this.styler = new Styler(style);
+    this.tileSource.useStyler(this.styler);
+    if (this.tileSource.restyle) this.tileSource.restyle();
   }
 
   // Sets the size of the map in pixels
@@ -75,6 +151,11 @@ class Renderer {
     for (const source of Object.values(this.rasters || {})) if (source && source.beginFrame) source.beginFrame();
 
     try {
+      if (this.view === '3d' && this.rasters.terrain && this.graphics) {
+        this.lastFrame = {filled: 1, names: 99};
+        this.shortenedLabels = [];
+        return this.noFrame ? null : await this._pictureFrame(center, zoom);
+      }
       if (this.view === '3d' && this.rasters.terrain) {
         require('./Terrain3D').render(this.canvas.buffer, {
           center, zoom, heading: this.heading || 0, terrain: this.rasters.terrain, tint,
@@ -107,7 +188,7 @@ class Renderer {
       }
       const overlayPoints = this._placeOverlayPoints(center, zoom);
       // skipPictures: drawn elsewhere, e.g. finer by the phone app
-      if ((this.view === 'satellite' || this.view === 'hybrid' || this.view === 'relief') && !this.skipPictures) {
+      if ((this.view === 'satellite' || this.view === 'hybrid' || this.view === 'relief') && !this.skipPictures && !this.graphics) {
         this._drawRaster(center, zoom);
       }
       this._renderTiles(tiles, zoom);
@@ -120,7 +201,7 @@ class Renderer {
       }
       this.shortenedLabels = this._shortened;
       this.lastFrame = {filled: this.canvas.buffer.filledShare(), names: Object.keys(this._seen).length};
-      return this._getFrame();
+      return this.graphics && this.view !== 'map' ? await this._pictureFrame(center, zoom) : this._getFrame();
     } catch(e) {
       console.error(e);
     } finally {
@@ -131,11 +212,11 @@ class Renderer {
 
   // The tiles the screen spans, with their screen positions
   _visibleTiles(center, zoom) {
-    const z = utils.baseZoom(zoom);
+    const z = this._tileZoom(zoom);
     center = utils.ll2tile(center.lon, center.lat, z);
     
     const tiles = [];
-    const tileSize = utils.tilesizeAtZoom(zoom);
+    const tileSize = this._tileSize(zoom);
     
     // a wide terminal or an export needs more than the 3 x 3 tiles around the centre
     const rx = Math.ceil(this.width / 2 / tileSize);
@@ -185,8 +266,8 @@ class Renderer {
 
   // in pixels, the shorter way round the world (or, with near, the way closest to it, so lines cross the date line)
   _project(center, zoom, place, near = null) {
-    const z = utils.baseZoom(zoom);
-    const size = utils.tilesizeAtZoom(zoom);
+    const z = this._tileZoom(zoom);
+    const size = this._tileSize(zoom);
     const gridSize = Math.pow(2, z);
     const c = utils.ll2tile(center.lon, center.lat, z);
     const m = utils.ll2tile(place.lon, utils.clamp(place.lat, -85.0511, 85.0511), z);
@@ -200,6 +281,8 @@ class Renderer {
 
   // view: 'map', 'satellite', 'hybrid', 'relief' or '3d'; rasters: {imagery, terrain}
   setView(view, rasters = this.rasters) {
+    // (another view: the screen no longer shows the last image)
+    if (view !== this.view) this.lastPicture = null;
     this.view = view;
     this.rasters = rasters;
   }
@@ -245,8 +328,8 @@ class Renderer {
         const wyTop = y0 + row * 2 * step;
         for (let col = 0; col < columns; col++) {
           const wx = x0 + col * step;
-          const top = source.rgbAt(wx, wyTop, z);
-          const bottom = source.rgbAt(wx, wyTop + step, z);
+          const top = source.rgbAt(wx, wyTop, z, this.smoothPictures);
+          const bottom = source.rgbAt(wx, wyTop + step, z, this.smoothPictures);
           if (top === none && bottom === none) continue;
           buffer.setRaster(col, row, top === none ? bottom : top, bottom === none ? top : bottom);
         }
@@ -296,7 +379,7 @@ class Renderer {
     }
   }
 
-  // [{lines: [[{lat, lon}, ...]], points: [{lat, lon, name}], color, marker}]
+  // [{lines: [[{lat, lon}, ...]], points: [{lat, lon, name}], color, marker, width (dots: 2 for routes)}]
   setOverlays(overlays) {
     this.overlays = overlays || [];
   }
@@ -351,7 +434,7 @@ class Renderer {
           points = [points[0], points[0]];
         }
         if (points.length) {
-          this.canvas.polyline(points, color, 1);
+          this.canvas.polyline(points, color, overlay.width || 1);
         }
       }
     }
@@ -423,8 +506,8 @@ class Renderer {
 
   // the recent pan and zoom direction, so prefetching starts where the user is heading
   _trackMovement(center, zoom) {
-    const z = utils.baseZoom(zoom);
-    const size = utils.tilesizeAtZoom(zoom);
+    const z = this._tileZoom(zoom);
+    const size = this._tileSize(zoom);
     const tile = utils.ll2tile(center.lon, center.lat, z);
     const last = this.lastView;
     if (last && last.z === z) {
@@ -447,7 +530,7 @@ class Renderer {
 
   // When nothing visible is waiting, prefetch the ring around the view and one zoom in and out, ahead first.
   _prefetchAround(center, zoom) {
-    const z = utils.baseZoom(zoom);
+    const z = this._tileZoom(zoom);
     const levels = [z, z + 1, z - 1].filter((level) => level >= 0 && level <= config.tileRange);
     const speed = Math.hypot(this.movement.x, this.movement.y);
     const ahead = speed ? {
@@ -457,7 +540,7 @@ class Renderer {
     for (const level of levels) {
       const levelPenalty = level === z ? 0 : (Math.sign(level - z) === this.zoomTrend ? -this.width : this.width);
       const c = utils.ll2tile(center.lon, center.lat, level);
-      const tileSize = utils.tilesizeAtZoom(zoom) * Math.pow(2, level - z);
+      const tileSize = this._tileSize(zoom) * Math.pow(2, level - z);
       const rx = Math.ceil(this.width / 2 / tileSize) + (level === z ? 1 : 0);
       const ry = Math.ceil(this.height / 2 / tileSize) + (level === z ? 1 : 0);
       const gridSize = Math.pow(2, level);
@@ -539,7 +622,7 @@ class Renderer {
   _getTileFeatures(tile, zoom) {
     const position = tile.position;
     const layers = {};
-    const drawOrder = this._generateDrawOrder(utils.baseZoom(zoom));
+    const drawOrder = this._generateDrawOrder(this._tileZoom(zoom));
 
     const area = {minX: 0, minY: 0, maxX: this.width, maxY: this.height};
     if (tile.clip) {
@@ -575,7 +658,7 @@ class Renderer {
     const labels = [];
     if (tiles.length === 0) return;
     
-    const drawOrder = this._generateDrawOrder(utils.baseZoom(zoom));
+    const drawOrder = this._generateDrawOrder(this._tileZoom(zoom));
     for (const layerId of drawOrder) {
       for (const tile of tiles) {
         const layer = tile.layers[layerId];
@@ -585,6 +668,8 @@ class Renderer {
           // continue if feature.id and drawn[feature.id]
           // drawn[feature.id] = true;
           if (layerId.match(/label/)) {
+            // (fewer names, where asked: the dots themselves show more)
+            if (this.hiddenLabels && this.hiddenLabels.test(feature.style.id || layerId)) continue;
             labels.push({
               tile,
               feature,
@@ -625,6 +710,8 @@ class Renderer {
 
   // only changed rows are sent, as one synchronized frame
   _getFrame() {
+    // (a picture renderer's buffer is read as pixels, not as text)
+    if (this.noFrame) return null;
     const lines = this.canvas.frameLines();
     const previous = this.previousLines;
     let frame = this.terminal.SYNC_START;
@@ -691,7 +778,7 @@ class Renderer {
         }
         points = this._scaleAndReduce(tile, feature, feature.points, scale);
         if (points.length) {
-          this.canvas.polyline(points, feature.color, width);
+          this.canvas.polyline(points, feature.color, width * (this.lineScale || 1));
         }
         break;
       }
@@ -703,6 +790,8 @@ class Renderer {
         break;
       }
       case 'symbol': {
+        // (a picture renderer leaves the names to the map's text)
+        if (this.skipLabels) return true;
         return this._drawLabel(tile, feature, scale) ? true : null;
       }
     }
@@ -888,6 +977,24 @@ Renderer.prototype.missingTiles = 0;
 Renderer.prototype.movement = {x: 0, y: 0};
 Renderer.prototype.zoomTrend = 1;
 Renderer.prototype.lastView = null;
+
+// An image resized to width x height pixels (nearest neighbour)
+function resize(image, width, height) {
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const sy = Math.min(image.height - 1, Math.floor(y * image.height / height));
+    for (let x = 0; x < width; x++) {
+      const sx = Math.min(image.width - 1, Math.floor(x * image.width / width));
+      const from = (sy * image.width + sx) * 4;
+      const to = (y * width + x) * 4;
+      data[to] = image.data[from];
+      data[to + 1] = image.data[from + 1];
+      data[to + 2] = image.data[from + 2];
+      data[to + 3] = 255;
+    }
+  }
+  return {width, height, data};
+}
 
 // area layers, left out over pictures
 const AREA_LAYERS = new Set(['building', 'landuse', 'landcover', 'park', 'water', 'aeroway_area']);
