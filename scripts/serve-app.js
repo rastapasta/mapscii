@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const envPaths = require('env-paths');
+const GroupServer = require('../tools/groups/GroupServer');
 
 const port = +(process.argv[2] || 8765);
 const APP = path.join(__dirname, '..', 'app');
@@ -26,7 +27,17 @@ function sendFile(res, file) {
   });
 }
 
-http.createServer((req, res) => {
+// a groups server at /groups, kept nowhere; its emails (the codes) are kept here, for the tests to read at
+// /groups/test/mail
+const mails = [];
+const groups = new GroupServer({mail: (to, subject, text) => {
+  mails.push({to, subject, text});
+  return Promise.resolve();
+}});
+
+const server = http.createServer((req, res) => {
+  if (req.url.startsWith('/groups/api/') && groups.api(req, res)) return;
+  if (req.url === '/groups/test/mail') return send(res, 200, JSON.stringify(mails), 'application/json');
   let url;
   try {
     url = new URL(req.url, 'http://localhost');
@@ -59,4 +70,6 @@ http.createServer((req, res) => {
   const file = path.normalize(path.join(APP, p.endsWith('/') ? `${p}index.html` : p));
   if (!file.startsWith(APP + path.sep)) return send(res, 403, 'no');
   sendFile(res, file);
-}).listen(port, () => console.log(`the app: http://localhost:${port}/   (no internet: http://localhost:${port}/?local)`));
+});
+groups.attach(server);
+server.listen(port, () => console.log(`the app: http://localhost:${port}/   (no internet: http://localhost:${port}/?local)`));

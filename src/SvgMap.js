@@ -7,12 +7,20 @@ const PlusCode = require('./PlusCode');
 
 const PAPER = {
   background: '#f6f2ea',
-  water: '#a9cdee',
+  water: '#8fc1ee',
   waterway: '#6fa7dd',
-  park: '#d3e8c6',
-  wood: '#c2deb2',
+  // vegetation clearly green, darker where it is denser; fields, marshes and beaches their own colours
+  park: '#b4dc98',
+  wood: '#8fc777',
+  grass: '#c6e6a8',
+  farmland: '#ebe4ad',
+  wetland: '#b4dccd',
+  sand: '#f2e0ad',
+  cemetery: '#bcd8b0',
+  hospital: '#f3d6d6',
+  school: '#ece0f6',
   landuse: '#ebe5d8',
-  building: '#d9d0c6',
+  building: '#d8c4b0',
   admin: '#9b7ec8',
   roads: [
     // [style id match, colour, width at zoom 14, casing]
@@ -90,7 +98,8 @@ async function render(tileSource, {center, zoom, width = 1200, height = 800, ove
           else if (name === 'building') {
             if (zoom >= 14.5) parts.building.push(`<path d="${d}"/>`);
           } else {
-            const color = /park|national|garden|grass|cemetery/.test(id) ? PAPER.park : /wood|forest/.test(id) ? PAPER.wood : PAPER.landuse;
+            const kind = (id.match(/wood|forest|grass|farmland|wetland|sand|cemetery|hospital|school|park|national|garden/) || ['landuse'])[0];
+            const color = PAPER[{forest: 'wood', national: 'park', garden: 'park'}[kind] || kind] || PAPER.landuse;
             if (color !== PAPER.landuse || zoom >= 12) parts.land.push(`<path d="${d}" fill="${color}"/>`);
           }
           continue;

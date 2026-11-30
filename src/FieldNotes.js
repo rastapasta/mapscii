@@ -11,7 +11,8 @@ class FieldNotes {
   }
 
   // All notes: [{id, lat, lon, title, text, tags, photo, audio (a voice recording, a data URL), files (attachments
-  // kept elsewhere, e.g. the phone app's storage: [{id, name, type, size}]), created, updated}]
+  // kept elsewhere, e.g. the phone app's storage: [{id, name, type, size}]), mark (what marks it on a map: an emoji, e.g.
+  // 📍 or 🚩; null for the usual), created, updated}]
   list() {
     let data;
     try {
@@ -31,7 +32,7 @@ class FieldNotes {
   }
 
   // Adds a note; returns it
-  add({lat, lon, title, text = '', tags = [], photo = null, audio = null, files = []}) {
+  add({lat, lon, title, text = '', tags = [], photo = null, audio = null, files = [], mark = null}) {
     checkPosition(lat, lon);
     if (!title || !String(title).trim()) {
       throw new Error('a note needs a title');
@@ -40,7 +41,7 @@ class FieldNotes {
     const note = {
       id: newId(), lat: +(+lat).toFixed(6), lon: +(+lon).toFixed(6),
       title: oneLine(title), text: String(text), tags: cleanTags(tags), photo: photo || null, audio: audio || null, files: cleanFiles(files),
-      created: now, updated: now,
+      mark: cleanMark(mark), created: now, updated: now,
     };
     this._write(this.list().concat(note));
     return note;
@@ -53,10 +54,11 @@ class FieldNotes {
     if (changes.lat !== undefined || changes.lon !== undefined) {
       checkPosition(changes.lat !== undefined ? changes.lat : note.lat, changes.lon !== undefined ? changes.lon : note.lon);
     }
-    for (const field of ['lat', 'lon', 'title', 'text', 'tags', 'photo', 'audio', 'files']) {
+    for (const field of ['lat', 'lon', 'title', 'text', 'tags', 'photo', 'audio', 'files', 'mark']) {
       if (changes[field] !== undefined) {
         note[field] = field === 'tags' ? cleanTags(changes.tags) : field === 'files' ? cleanFiles(changes.files) : field === 'title' ? oneLine(changes.title) :
-          field === 'lat' || field === 'lon' ? +(+changes[field]).toFixed(6) : changes[field];
+          field === 'mark' ? cleanMark(changes.mark) :
+            field === 'lat' || field === 'lon' ? +(+changes[field]).toFixed(6) : changes[field];
       }
     }
     note.updated = new Date().toISOString();
@@ -132,7 +134,7 @@ class FieldNotes {
         geometry: {type: 'Point', coordinates: [note.lon, note.lat]},
         properties: {
           title: note.title, text: note.text, tags: note.tags, photo: note.photo, audio: note.audio || null, files: note.files && note.files.length ? note.files : undefined,
-          created: note.created, updated: note.updated,
+          mark: note.mark || undefined, created: note.created, updated: note.updated,
         },
       })),
     };
@@ -162,6 +164,7 @@ class FieldNotes {
         photo: p.photo || null,
         audio: typeof p.audio === 'string' ? p.audio : null,
         files: cleanFiles(p.files),
+        mark: cleanMark(p.mark),
         created: p.created || null,
         updated: p.updated || p.created || null,
       });
@@ -185,6 +188,13 @@ class FieldNotes {
     const points = notes.map((n) => `  <wpt lat="${n.lat}" lon="${n.lon}">${n.created ? `<time>${esc(n.created)}</time>` : ''}<name>${esc(n.title)}</name>${n.text ? `<desc>${esc(n.text)}</desc>` : ''}</wpt>`);
     return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="MapSCII field notes" xmlns="http://www.topografix.com/GPX/1/1">\n${points.join('\n')}\n</gpx>\n`;
   }
+}
+
+// A note's mark: a few characters (one emoji, which may be several code points), else null
+function cleanMark(mark) {
+  if (typeof mark !== 'string') return null;
+  const text = mark.trim();
+  return text && text.length <= 16 && !/[<>&"]/.test(text) ? text : null;
 }
 
 // A new note id

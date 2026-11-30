@@ -24,7 +24,8 @@
     "mapscii-sms": "./tools/sms-gateway/gateway.js",
     "mapscii-fleet": "./tools/fleet/fleet.js",
     "mapscii-route": "./tools/routing/route.js",
-    "mapscii-edits": "./tools/map-edits/edits.js"
+    "mapscii-edits": "./tools/map-edits/edits.js",
+    "mapscii-groups": "./tools/groups/groups.js"
   },
   "engines": {
     "node": ">=16"

@@ -202,6 +202,10 @@ const translators = {
     if (properties.subclass === 'park' || properties.subclass === 'garden') {
       return {layer: 'landuse', properties: {class: 'park'}};
     }
+    // (grass, fields, marshes and beaches: the styles that draw them colour them; the others leave them out)
+    if (['grass', 'farmland', 'wetland', 'sand'].includes(properties.class)) {
+      return {layer: 'landuse', properties: {class: properties.class}};
+    }
     return null;
   },
 

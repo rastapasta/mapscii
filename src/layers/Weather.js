@@ -30,11 +30,11 @@ class Weather extends Layer {
     if (!view) return;
     const {lat, lon} = view.center;
     this.lastAsk = Date.now();
-    // (now, the next hours and today: a few KB)
+    // (now, the next 24 hours and the next 7 days: a few KB)
     const data = await this.manager.fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}` +
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_gusts_10m,wind_direction_10m,precipitation,cloud_cover' +
-      '&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=7' +
-      '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&forecast_days=1&timezone=auto');
+      '&hourly=temperature_2m,precipitation_probability,weather_code&forecast_hours=25' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,sunrise,sunset&forecast_days=7&timezone=auto');
     this.now = Weather.read(data);
     this.at = {lat, lon};
     this.updated = Date.now();
@@ -42,7 +42,8 @@ class Weather extends Layer {
   }
 
   // Open-Meteo's answer to {temp, code, symbol, words, wind, from, rain, feels, humidity, gusts, clouds,
-  // hours: [{time, temp, symbol, chance}], today: {high, low, chance, sunrise, sunset}}
+  // hours: [{time, temp, symbol, chance}], today: {high, low, chance, sunrise, sunset},
+  // days: [{date (YYYY-MM-DD), symbol, words, high, low, chance, rain (mm), wind (km/h)}] (today first)}
   static read(data) {
     const c = (data && data.current) || {};
     const kindOf = (code) => CODES.find(([codes]) => codes.includes(code)) || [[], '·', 'unknown'];
@@ -59,6 +60,11 @@ class Weather extends Layer {
       })),
       today: {high: first(d.temperature_2m_max), low: first(d.temperature_2m_min), chance: first(d.precipitation_probability_max),
         sunrise: String(first(d.sunrise) || '').slice(11, 16), sunset: String(first(d.sunset) || '').slice(11, 16)},
+      days: (Array.isArray(d.time) ? d.time : []).map((date, i) => {
+        const day = kindOf((d.weather_code || [])[i]);
+        return {date: String(date).slice(0, 10), symbol: day[1], words: day[2], high: (d.temperature_2m_max || [])[i], low: (d.temperature_2m_min || [])[i],
+          chance: (d.precipitation_probability_max || [])[i], rain: (d.precipitation_sum || [])[i], wind: (d.wind_speed_10m_max || [])[i]};
+      }),
     };
   }
 
@@ -75,10 +81,19 @@ class Weather extends Layer {
     const t = w.today || {};
     if (Number.isFinite(t.high)) rows.push(['Today', `${deg(t.low)} to ${deg(t.high)}${Number.isFinite(t.chance) ? `, ${t.chance}% chance of rain` : ''}`]);
     if (t.sunrise) rows.push(['Sun', `rises ${t.sunrise}, sets ${t.sunset} (local time)`]);
-    if (w.hours && w.hours.length) rows.push(['Next hours', w.hours.slice(1).map((x) => `${x.time} ${x.symbol} ${deg(x.temp)}${Number.isFinite(x.chance) && x.chance >= 20 ? ` ${x.chance}%☔` : ''}`).join(' · ')]);
+    if (w.hours && w.hours.length) rows.push(['Next hours', w.hours.slice(1, 7).map((x) => `${x.time} ${x.symbol} ${deg(x.temp)}${Number.isFinite(x.chance) && x.chance >= 20 ? ` ${x.chance}%☔` : ''}`).join(' · ')]);
+    for (const day of (w.days || []).slice(1)) {
+      rows.push([Weather.dayName(day.date), `${day.symbol} ${day.words}, ${deg(day.low)} to ${deg(day.high)}${Number.isFinite(day.chance) && day.chance >= 20 ? `, ${day.chance}% chance of rain` : ''}`]);
+    }
     const old = this.age();
     rows.push(['', `${old ? `This report is ${old}. ` : ''}Weather data by Open-Meteo.com`]);
     return rows;
+  }
+
+  // "Mon", "Tue"... for a date YYYY-MM-DD (the place's own day)
+  static dayName(date) {
+    const day = new Date(`${date}T12:00:00Z`).getUTCDay();
+    return Number.isFinite(day) ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day] : date;
   }
 
   // The footer text: the weather now
