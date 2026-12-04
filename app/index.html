@@ -24,6 +24,14 @@
     --radius: 18px; --strip: calc(40px + env(safe-area-inset-bottom));
     --top: calc(10px + env(safe-area-inset-top));
   }
+  /* amber: a terminal's phosphor, warm and glowing */
+  body.amber {
+    --bg: #120a01; --glass: rgba(30, 17, 3, 0.8); --glass-strong: rgba(30, 17, 3, 0.95); --sheet: #1a0f03;
+    --card: rgba(255, 176, 0, 0.05); --line: rgba(255, 176, 0, 0.18); --hover: rgba(255, 176, 0, 0.09);
+    --text: #ffcf6e; --dim: #c8913a; --faint: #8a6226;
+    --accent: #ffb000; --accent-2: #ff8a00; --on-accent: #1a0f00;
+    --nav: linear-gradient(135deg, #7a4500, #a85d00); --shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 18px rgba(255, 150, 0, 0.08);
+  }
   body.day {
     --bg: #eef1ec; --glass: rgba(255, 255, 255, 0.82); --glass-strong: rgba(255, 255, 255, 0.96); --sheet: #f7f8f5;
     --card: rgba(0, 0, 0, 0.03); --line: rgba(0, 0, 0, 0.08); --hover: rgba(0, 0, 0, 0.05);
@@ -235,7 +243,7 @@
   #live:empty, body.navigating #live { display: none; }
 
   /* messages: in full, over the map, until tapped or read */
-  #toast { position: fixed; z-index: 15; top: calc(var(--top) + 60px); left: 12px; right: 70px; max-width: 520px; padding: 12px 14px; border-radius: 16px;
+  #toast { position: fixed; z-index: 70; top: calc(var(--top) + 60px); left: 12px; right: 70px; max-width: 520px; padding: 12px 14px; border-radius: 16px;
     font-size: 14.5px; line-height: 1.4; background: var(--glass-strong); cursor: pointer; animation: drop 0.2s ease-out; }
   @keyframes drop { from { transform: translateY(-10px); opacity: 0; } }
   /* the info sheet: rows of label and text */
@@ -943,6 +951,16 @@
   .picklist button:hover { background: var(--hover); }
   .picklist button.sel { color: var(--accent); font-weight: 650; background: var(--hover); }
   .picklist small { color: var(--dim); padding: 10px 14px; }
+  /* amber: the glow of the phosphor, the screen's lines and its darker corners */
+  body.amber { text-shadow: 0 0 6px rgba(255, 170, 0, 0.35); }
+  body.amber #cells { filter: drop-shadow(0 0 2px rgba(255, 176, 0, 0.6)); }
+  body.amber #sharp { filter: invert(1) sepia(1) saturate(5) hue-rotate(-12deg) brightness(0.8) contrast(1.1); }
+  body.amber #map::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(rgba(0, 0, 0, 0.2) 0 1px, transparent 1px 3px), radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.6) 100%); }
+  body.amber .locbadge svg.i, body.amber #where { filter: sepia(1) saturate(4) hue-rotate(-15deg); }
+  /* a form's refusal, under its button */
+  .formerr { padding: 10px 14px; border-radius: 16px; font-size: 13.5px; color: #fecaca; background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.4); }
+  body.day .formerr { color: #991b1b; }
   /* switches */
   input.switch { appearance: none; -webkit-appearance: none; width: 46px; height: 28px; border-radius: 999px; background: var(--hover); border: 1px solid var(--line);
     position: relative; flex: none; margin: 0; cursor: pointer; transition: background 0.18s; }
@@ -1075,6 +1093,7 @@
   <symbol id="i-poll" viewBox="0 0 24 24"><path d="M6 20V11M12 20V4M18 20v-6"/></symbol>
   <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
   <symbol id="i-album" viewBox="0 0 24 24"><rect x="3" y="6" width="14" height="14" rx="3"/><path d="M7 3h11a3 3 0 0 1 3 3v11"/><path d="m3 16 4-4 4 4 2-2 4 4"/><circle cx="12.5" cy="10" r="1.5"/></symbol>
+  <symbol id="i-crt" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M8 21h8M12 17v4M7 9h.01M10 9h4"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-signal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
 </svg>

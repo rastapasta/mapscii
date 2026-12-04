@@ -85,16 +85,26 @@ class Router {
     this.mode = mode;
     const stops = [a, ...via, b];
     const straight = stops.slice(1).reduce((sum, p, i) => sum + Gpx.length([stops[i], p]), 0);
-    const z = Math.min(Router.zoomFor(straight), this.tileSource.maxZoom());
-    const tiles = Router.tilesAround(stops, z);
+    let z = Math.min(Router.zoomFor(straight), this.tileSource.maxZoom());
+    let tiles = Router.tilesAround(stops, z);
+    // too many tiles at that zoom (a trip long and wide, or far north): coarser ones, main roads only
+    while (tiles.length > maxTiles && z > 6) {
+      z--;
+      tiles = Router.tilesAround(stops, z);
+    }
     if (tiles.length > maxTiles) {
       throw new Error(`that is too far to route (${tiles.length} map tiles; at most ${maxTiles})`);
     }
+    // a long trip reads coarse tiles (main roads only): around its stops, the streets too, so it starts and ends
+    // on the streets the person is in
+    const street = Math.min(14, this.tileSource.maxZoom());
+    const near = z < street ? [].concat(...stops.map((p) => Router.tilesFor(p, p, street))) : [];
+    const total = tiles.length + near.length;
     const graph = new Graph();
     let missing = 0;
     let done = 0;
     // (a few downloads at once: on a slow link each one waits mostly for the far end)
-    const load = async ({x, y}) => {
+    const load = async ({z, x, y}) => {
       let tile = null;
       // a tile the server doesn't have is empty land or sea, not a download failure
       let empty = this.tileSource.isEmpty ? this.tileSource.isEmpty(z, x, y) : false;
@@ -108,14 +118,27 @@ class Router {
       }
       if (tile) graph.addTile(z, x, y, tile, SPEEDS[mode]);
       else if (!empty) missing++;
-      onProgress(++done, tiles.length);
+      onProgress(++done, total);
     };
-    let next = 0;
-    const worker = async () => {
-      while (next < tiles.length) await load(tiles[next++]);
+    const loadAll = async (list) => {
+      let next = 0;
+      const worker = async () => {
+        while (next < list.length) await load(list[next++]);
+      };
+      await Promise.all(Array.from({length: Math.min(6, list.length)}, worker));
     };
-    await Promise.all(Array.from({length: Math.min(6, tiles.length)}, worker));
+    await loadAll(tiles);
+    // the roads that touch without sharing a point, joined: coarse tiles simplify more, so their gaps are wider
+    graph.weld(Math.min(120, 6 * Math.pow(2, Math.max(0, Math.min(street, 14) - z))));
+    if (near.length) {
+      const coarse = graph.lat.length;
+      // (each tile once: two stops near each other share theirs)
+      await loadAll(near.filter((t, i) => near.findIndex((o) => o.x === t.x && o.y === t.y) === i));
+      graph.joinLevels(coarse);
+    }
     if (roads.length) graph.addLines(roads, SPEEDS[mode]);
+    // the roads that touch without sharing a point, joined (see weld)
+    graph.weld();
     // every stop on the same connected network: small pieces lead nowhere
     const part = graph.partNear(stops);
     const ends = stops.map((p) => graph.nearest(p, part));
@@ -401,6 +424,161 @@ class Graph {
       if (back) this.edges[y].push({to: x, km, speed});
     }
     return node;
+  }
+
+  // Joins the streets read at street level (points from firstFine on) to the main roads of the coarse tiles they
+  // came with: the same roads drawn twice, simplified differently, so each coarse point is joined to the nearest
+  // street point within `metres`
+  joinLevels(firstFine, metres = 25) {
+    const cell = 0.0003;
+    const grid = new Map();
+    for (let n = firstFine; n < this.lat.length; n++) {
+      if (!this.edges[n].length) continue;
+      const key = `${Math.floor(this.lat[n] / cell)}:${Math.floor(this.lon[n] / cell)}`;
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push(n);
+    }
+    let joined = 0;
+    for (let c = 0; c < firstFine; c++) {
+      if (!this.edges[c].length) continue;
+      const cos = Math.cos(this.lat[c] * Math.PI / 180);
+      const gy = Math.floor(this.lat[c] / cell);
+      const gx = Math.floor(this.lon[c] / cell);
+      let best = -1;
+      let bestD = metres;
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          for (const n of grid.get(`${gy + i}:${gx + j}`) || []) {
+            const d = Math.hypot(this.lat[n] - this.lat[c], (this.lon[n] - this.lon[c]) * cos) * 111320;
+            if (d < bestD) {
+              bestD = d;
+              best = n;
+            }
+          }
+        }
+      }
+      if (best === -1) continue;
+      const speed = this.edges[c][0].speed;
+      this.edges[c].push({to: best, km: bestD / 1000, speed});
+      this.edges[best].push({to: c, km: bestD / 1000, speed});
+      joined++;
+    }
+    this.partOf = null;
+    return joined;
+  }
+
+  // Joins roads that touch without sharing a point. Map tiles simplify their lines (the point where a street meets
+  // another often goes) and cut them at their edges, so a street can end on another road, or a road stop just short
+  // of its continuation in the next tile, without meeting one of its points: the network falls into pieces and
+  // routes aren't found. Each loose end (a point with one neighbour) within `metres` of another road is joined to
+  // it: to its nearest point there, the road split at that spot. Returns how many ends were joined.
+  weld(metres = 6) {
+    const count = this.lat.length;
+    // the distinct neighbours of each point, either way
+    const neighbours = Array.from({length: count}, () => new Set());
+    for (let a = 0; a < count; a++) {
+      for (const e of this.edges[a]) {
+        neighbours[a].add(e.to);
+        neighbours[e.to].add(a);
+      }
+    }
+    // the road segments (each pair of neighbours once), in a grid of ~50 m cells
+    const cell = 0.0005;
+    const segs = [];
+    const grid = new Map();
+    const file = (s) => {
+      const [a, b] = segs[s];
+      for (let y = Math.floor(Math.min(this.lat[a], this.lat[b]) / cell); y <= Math.floor(Math.max(this.lat[a], this.lat[b]) / cell); y++) {
+        for (let x = Math.floor(Math.min(this.lon[a], this.lon[b]) / cell); x <= Math.floor(Math.max(this.lon[a], this.lon[b]) / cell); x++) {
+          const key = `${y}:${x}`;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push(s);
+        }
+      }
+    };
+    for (let a = 0; a < count; a++) {
+      for (const b of neighbours[a]) {
+        if (a < b) {
+          segs.push([a, b, true]);
+          file(segs.length - 1);
+        }
+      }
+    }
+    let joined = 0;
+    for (let e = 0; e < count; e++) {
+      if (neighbours[e].size !== 1) continue;
+      const [own] = neighbours[e];
+      const cos = Math.cos(this.lat[e] * Math.PI / 180);
+      // the nearest spot on another segment, in metres on a flat local map
+      let best = null;
+      const reach = metres / 111320;
+      const seen = new Set();
+      for (let y = Math.floor((this.lat[e] - reach) / cell); y <= Math.floor((this.lat[e] + reach) / cell); y++) {
+        for (let x = Math.floor((this.lon[e] - reach / Math.max(0.05, cos)) / cell); x <= Math.floor((this.lon[e] + reach / Math.max(0.05, cos)) / cell); x++) {
+          for (const s of grid.get(`${y}:${x}`) || []) {
+            if (seen.has(s) || !segs[s][2]) continue;
+            seen.add(s);
+            const [a, b] = segs[s];
+            if (a === e || b === e || (a === own && b === own)) continue;
+            // (not back onto its own road's next segment)
+            if ((a === own || b === own) && neighbours[own].size <= 2) continue;
+            const ax = (this.lon[a] - this.lon[e]) * cos * 111320;
+            const ay = (this.lat[a] - this.lat[e]) * 111320;
+            const bx = (this.lon[b] - this.lon[e]) * cos * 111320;
+            const by = (this.lat[b] - this.lat[e]) * 111320;
+            const dx = bx - ax;
+            const dy = by - ay;
+            const length2 = dx * dx + dy * dy;
+            const t = length2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length2)) : 0;
+            const d = Math.hypot(ax + t * dx, ay + t * dy);
+            if (d <= metres && (!best || d < best.d)) best = {s, t, d, length: Math.sqrt(length2)};
+          }
+        }
+      }
+      if (!best) continue;
+      const [a, b] = segs[best.s];
+      // the spot: one of the segment's ends when it is that close, else a new point splitting it
+      let spot;
+      if (best.t * best.length < 1.5) spot = a;
+      else if ((1 - best.t) * best.length < 1.5) spot = b;
+      else {
+        spot = this.lat.length;
+        this.lat.push(this.lat[a] + (this.lat[b] - this.lat[a]) * best.t);
+        this.lon.push(this.lon[a] + (this.lon[b] - this.lon[a]) * best.t);
+        this.edges.push([]);
+        neighbours.push(new Set([a, b]));
+        // each way the segment went, through the new point (one-way roads stay one-way)
+        for (const [from, to, part] of [[a, b, best.t], [b, a, 1 - best.t]]) {
+          const list = this.edges[from];
+          for (let i = 0; i < list.length; i++) {
+            if (list[i].to !== to) continue;
+            const edge = list[i];
+            list[i] = {to: spot, km: edge.km * part, speed: edge.speed};
+            this.edges[spot].push({to, km: edge.km * (1 - part), speed: edge.speed});
+          }
+        }
+        neighbours[a].delete(b);
+        neighbours[b].delete(a);
+        neighbours[a].add(spot);
+        neighbours[b].add(spot);
+        segs[best.s][2] = false;
+        for (const pair of [[a, spot], [spot, b]]) {
+          segs.push([...pair, true]);
+          file(segs.length - 1);
+        }
+      }
+      // the end and the spot, both ways, at the end's road speed
+      const speed = (this.edges[e][0] || this.edges[own].find((edge) => edge.to === e) || {speed: 5}).speed;
+      const km = best.d / 1000;
+      this.edges[e].push({to: spot, km, speed});
+      this.edges[spot].push({to: e, km, speed});
+      neighbours[e].add(spot);
+      neighbours[spot].add(e);
+      joined++;
+    }
+    // (the network's pieces change)
+    this.partOf = null;
+    return joined;
   }
 
   // The street name of the way from node a to node b, if known
@@ -758,4 +936,6 @@ Router.directionsFor = directions;
 Router.Graph = Graph;
 Router.SPEEDS = SPEEDS;
 Router.MODES = MODES;
+// (the road network too, for the tests)
+Router.Graph = Graph;
 module.exports = Router;

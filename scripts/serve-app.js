@@ -27,11 +27,13 @@ function sendFile(res, file) {
   });
 }
 
-// a groups server at /groups, kept nowhere; its emails (the codes) are kept here, for the tests to read at
-// /groups/test/mail
+// a groups server at /groups, kept nowhere; its emails (the codes) are not sent: they are written here, and kept for
+// the tests to read at /groups/test/mail
 const mails = [];
 const groups = new GroupServer({mail: (to, subject, text) => {
   mails.push({to, subject, text});
+  // (no email is sent from here: the code is written for the one testing)
+  console.log(`email to ${to}: ${subject}`);
   return Promise.resolve();
 }});
 
@@ -72,4 +74,11 @@ const server = http.createServer((req, res) => {
   sendFile(res, file);
 });
 groups.attach(server);
+// a port in use (often this server, started before and still running): said plainly, not as a crash
+server.on('error', (error) => {
+  if (error.code !== 'EADDRINUSE') throw error;
+  console.error(`Port ${port} is already in use - the app server is probably running already (open http://localhost:${port}/).\n` +
+    `To start another: node scripts/serve-app.js ${port + 1}   To find what holds it: lsof -i :${port}`);
+  process.exit(1);
+});
 server.listen(port, () => console.log(`the app: http://localhost:${port}/   (no internet: http://localhost:${port}/?local)`));

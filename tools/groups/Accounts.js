@@ -169,7 +169,7 @@ class Accounts {
     // (the same answer whether the email or the password is wrong)
     if (!account || await hash(String(password || ''), account.salt) !== account.hash) {
       this.failures.set(address, recent.concat(Date.now()));
-      refuse('the email or the password is wrong', 401);
+      refuse('the email or the password is wrong (no account yet? create one)', 401);
     }
     this.failures.delete(address);
     if (!account.verified) {

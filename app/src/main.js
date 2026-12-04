@@ -13,6 +13,8 @@ const CellPainter = require('./CellPainter');
 const darkStyle = require('../../styles/dark.json');
 // the light theme's and the sharp look's colours: green woods and parks, blue water, coloured roads
 const lightStyle = require('../../styles/light.json');
+// the amber theme: a terminal's amber glow
+const amberStyle = require('../../styles/amber.json');
 const Terrain3D = require('../../src/Terrain3D');
 const Router = require('../../src/Router');
 const Navigator = require('../../src/Navigator');
@@ -86,7 +88,7 @@ function checked(s) {
   if (['car', 'moto', 'bike', 'foot'].includes(s.mode)) out.mode = s.mode;
   if (s.prefer === 'fastest' || s.prefer === 'shortest') out.prefer = s.prefer;
   if (Phrases.LANGUAGES[s.language]) out.language = s.language;
-  if (['dark', 'light', 'auto'].includes(s.theme)) out.theme = s.theme;
+  if (['dark', 'light', 'amber', 'auto'].includes(s.theme)) out.theme = s.theme;
   if (NAME_LANGUAGES.some(([code]) => code === s.names)) out.names = s.names;
   // (settings kept before themes: day colours on or off)
   else if (typeof s.day === 'boolean') out.theme = s.day ? 'light' : 'dark';
@@ -424,7 +426,9 @@ async function drawSharp() {
 
 // Updates the bar: the plus code, what loads and the credits
 function updateBar() {
-  const code = PlusCode.encode(state.lat, state.lon);
+  // where the finger last touched the map (else its middle)
+  const spot = touchedPlace || {lat: state.lat, lon: state.lon};
+  const code = PlusCode.encode(spot.lat, spot.lon);
   const loading = (state.look === 'sharp' && state.view === 'map' ? sharpSource.pending() : state.view === '3d' ? 0 : tileSource.pending()) +
     (state.view === 'map' ? 0 : pictures.pendingPictures());
   const credits = [];
@@ -550,7 +554,14 @@ function putAway() {
 }
 surface.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('#pinbar')) putAway();
+  // the plus code in the bar: of the place under the finger
+  if (e.isPrimary && !onControl(e)) {
+    touchedPlace = placeAt({x: e.clientX, y: e.clientY});
+    updateBar();
+  }
 }, true);
+// the place last touched on the map (its plus code shows in the bar), or null: the middle
+let touchedPlace = null;
 surface.addEventListener('pointerdown', (e) => {
   if (onControl(e)) return;
   // a first finger starts a new gesture; a lift that went unnoticed (after a pinch) is forgotten
@@ -741,6 +752,41 @@ function locationHelp() {
 
 // asked for the first time ◎ is pressed
 let watching = false;
+// (the card saying there is no position: once)
+let noPositionShown = false;
+
+// No position after a while: no GPS here (a computer, an emulator such as Waydroid), or location is off. The middle
+// of the map can stand in for it (to try routes, sharing and archives)
+function noPosition() {
+  $('toast').hidden = true;
+  openInfo('No position yet',
+    el('p', {}, 'This device hasn\'t given a position. It may have no GPS (a computer, or Android in Waydroid), or location may be off.'),
+    el('div', {class: 'kv'}, el('b', {}, 'On a phone'), el('div', {}, 'Turn Location on in the quick settings, go outside or near a window, and tap ◎ again.')),
+    el('div', {class: 'kv'}, el('b', {}, 'Without GPS'), el('div', {}, 'Move the map to where you are, then use its middle as your position.')),
+    el('div', {class: 'buttons'},
+      el('button', {class: 'primary', onclick: () => {
+        $('info').hidden = true;
+        setManualPosition(state.lat, state.lon);
+      }}, icon('locate'), 'Use the middle of the map'),
+      el('button', {onclick: () => {
+        $('info').hidden = true;
+        noPositionShown = false;
+      }}, 'Keep waiting')));
+}
+
+// A position set by hand (no GPS): kept until a real one comes
+function setManualPosition(lat, lon) {
+  me = {lat, lon, accuracy: 0, manual: true};
+  follow = true;
+  say('Your position is set to the middle of the map (no GPS): it is used for routes, sharing and archives until a real one comes', 7000);
+  if (nav && !startPin) {
+    nav.update(me);
+    updateNav();
+  }
+  if (dest) updateDest();
+  groupWhere();
+  requestDraw();
+}
 // Follows the phone's position, asking for it the first time
 $('locate').onclick = () => {
   if (!('geolocation' in navigator)) return say('This browser gives no position');
@@ -791,10 +837,13 @@ $('locate').onclick = () => {
       watching = false;
       follow = false;
       locationHelp();
-    } else {
-      say(me ? 'GPS signal lost: showing the last position' : 'No position yet (is location on?)', 5000);
+    } else if (me) {
+      if (!me.manual) say('GPS signal lost: showing the last position', 5000);
+    } else if (!noPositionShown) {
+      noPositionShown = true;
+      noPosition();
     }
-  }, {enableHighAccuracy: true, maximumAge: 5000});
+  }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 20000});
 };
 
 const KINDS = {saved: 'saved', recent: 'recent', note: 'your note', country: 'country', state: 'region', city: 'city', town: 'town', village: 'village', water: 'water', airport: 'airport', station: 'station', place: 'place', sight: 'place', street: 'street'};
@@ -1598,31 +1647,32 @@ function openInfo(title, ...content) {
 
 // The middle of the map as an address: its plus code, what that is, and ways to use it
 function spotCard() {
-  const code = PlusCode.encode(state.lat, state.lon);
+  const spot = touchedPlace || {lat: state.lat, lon: state.lon};
+  const code = PlusCode.encode(spot.lat, spot.lon);
   let town = null;
   try {
-    town = placeIndex.nearestTown ? placeIndex.nearestTown({lat: state.lat, lon: state.lon}) : null;
+    town = placeIndex.nearestTown ? placeIndex.nearestTown(spot) : null;
   } catch (error) {
     town = null;
   }
-  const short = town ? PlusCode.address(state.lat, state.lon, town) : null;
+  const short = town ? PlusCode.address(spot.lat, spot.lon, town) : null;
   const copy = (text) => {
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => say('Copied'), () => say(text, 8000));
     else say(text, 8000);
   };
   openInfo('This spot',
     el('div', {class: 'big'}, short || code),
-    el('p', {}, `${short ? `${code} · ` : ''}${state.lat.toFixed(5)}, ${state.lon.toFixed(5)} - the middle of the map`),
+    el('p', {}, `${short ? `${code} · ` : ''}${spot.lat.toFixed(5)}, ${spot.lon.toFixed(5)} - ${touchedPlace ? 'where you touched the map' : 'the middle of the map'}`),
     el('div', {class: 'buttons'},
       el('button', {class: 'primary', onclick: () => copy(short || code)}, icon('copy'), 'Copy'),
       el('button', {onclick: () => {
-        const text = `${short || code}\nhttps://www.openstreetmap.org/?mlat=${state.lat.toFixed(5)}&mlon=${state.lon.toFixed(5)}#map=17/${state.lat.toFixed(5)}/${state.lon.toFixed(5)}`;
+        const text = `${short || code}\nhttps://www.openstreetmap.org/?mlat=${spot.lat.toFixed(5)}&mlon=${spot.lon.toFixed(5)}#map=17/${spot.lat.toFixed(5)}/${spot.lon.toFixed(5)}`;
         if (navigator.share) navigator.share({text}).catch(() => null);
         else copy(text);
       }}, icon('share'), 'Share'),
       el('button', {onclick: () => {
         $('info').hidden = true;
-        setDest({lat: state.lat, lon: state.lon, name: short || code});
+        setDest({lat: spot.lat, lon: spot.lon, name: short || code});
       }}, icon('pin'), 'Go here')),
     el('h4', {}, icon('info'), 'What is a plus code?'),
     el('p', {}, 'An address for any spot on Earth, about 3 m across, where there is no street name or house number: a market stall, a house in a new area, a farm. ' +
@@ -1968,9 +2018,14 @@ $('trackbtn').onclick = () => trackCard();
 
 // Whether the phone is offline: it says so, or downloads have lately found no connection (a phone may say it is
 // online with no data flowing)
+// (what the downloads do decides, not only the browser: some Androids, e.g. in Waydroid, say "offline" while the
+// internet works)
 function isOffline() {
-  if (navigator.onLine === false) return true;
-  return Net.status.lastFail > Net.status.lastOk && Date.now() - Net.status.lastFail < 30000;
+  const s = Net.status;
+  // the latest download failed, a moment ago
+  if (s.lastFail > s.lastOk && Date.now() - s.lastFail < 60000) return true;
+  // the browser says offline, and nothing has come from the internet yet
+  return navigator.onLine === false && !s.lastOk;
 }
 let wasOffline = false;
 // Shows or hides the "no internet" sign; says when the connection is back
@@ -2086,7 +2141,7 @@ function renderLayers() {
 
 // Dark, light, or as the phone is set
 function themeChoice() {
-  return segment([['dark', 'Dark', 'moon'], ['light', 'Light', 'sun'], ['auto', 'Auto', 'auto']], state.theme, (value) => {
+  return segment([['dark', 'Dark', 'moon'], ['light', 'Light', 'sun'], ['amber', 'Amber', 'crt'], ['auto', 'Auto', 'auto']], state.theme, (value) => {
     state.theme = value;
     saveState();
     applyColours();
@@ -2167,10 +2222,12 @@ if ('speechSynthesis' in window) {
 // Day or night colours, for the page and the map
 function applyColours() {
   const light = isLight();
+  const amber = state.theme === 'amber';
   document.body.classList.toggle('day', light);
-  renderer.setStyle(light ? lightStyle : darkStyle);
+  document.body.classList.toggle('amber', amber);
+  renderer.setStyle(light ? lightStyle : amber ? amberStyle : darkStyle);
   const meta = document.querySelector('meta[name=theme-color]');
-  if (meta) meta.setAttribute('content', light ? '#eef1ec' : '#0a0f0d');
+  if (meta) meta.setAttribute('content', light ? '#eef1ec' : amber ? '#120a01' : '#0a0f0d');
   requestDraw();
 }
 
@@ -2466,9 +2523,22 @@ function pickFiles(what) {
 }
 
 $('closecompose').onclick = () => closeComposer();
-$('composer').addEventListener('click', (e) => {
-  if (e.target === $('composer')) closeComposer();
+// (a tap beside it closes it - only one that started there: the keyboard going away moves the sheet under the finger)
+let composerDown = false;
+$('composer').addEventListener('pointerdown', (e) => {
+  composerDown = e.target === $('composer');
 });
+$('composer').addEventListener('click', (e) => {
+  if (e.target === $('composer') && composerDown) closeComposer();
+  composerDown = false;
+});
+// the composer's and the chat bar's buttons keep the keyboard up (tapping one doesn't take the focus from the text)
+for (const box of ['composebar', 'marklist', 'emojis', 'grbar', 'grattach', 'gremojis', 'grmention']) {
+  $(box).addEventListener('pointerdown', (e) => {
+    const button = e.target.closest('button');
+    if (button && button.id !== 'grsend' && document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName)) e.preventDefault();
+  });
+}
 $('notetext').addEventListener('input', composerReady);
 $('attachbtn').onclick = () => {
   $('attachmenu').hidden = !$('attachmenu').hidden;
@@ -4104,10 +4174,14 @@ function renderAccount() {
   const busy = async (form, fn) => {
     const button = form.querySelector('button[type=submit]');
     button.disabled = true;
+    const old = form.querySelector('.formerr');
+    if (old) old.remove();
     try {
       await fn();
     } catch (error) {
-      say(error.message.charAt(0).toUpperCase() + error.message.slice(1), 7000);
+      const text = error.message.charAt(0).toUpperCase() + error.message.slice(1);
+      say(text, 7000);
+      if (form.isConnected) form.append(el('div', {class: 'formerr', role: 'alert'}, text));
     }
     button.disabled = false;
   };
@@ -5986,7 +6060,7 @@ function saveState() {
 
 // ---- start ----
 
-if (isLight()) applyColours();
+if (isLight() || state.theme === 'amber') applyColours();
 
 // ?local tests run without it unless ?sw asks for it
 if ('serviceWorker' in navigator && (!local || params.has('sw'))) {

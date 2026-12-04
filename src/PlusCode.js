@@ -17,6 +17,8 @@ function isValid(code) {
   code = code.toUpperCase();
   const sep = code.indexOf(SEPARATOR);
   if (sep === -1 || sep !== code.lastIndexOf(SEPARATOR) || sep > SEPARATOR_POSITION || sep % 2 === 1) return false;
+  // ("+" alone is no code)
+  if (code.length === 1) return false;
   // padding (0) only before the separator, in pairs
   const pad = code.indexOf('0');
   if (pad !== -1) {
@@ -47,7 +49,9 @@ function isFull(code) {
 
 // length 10 is about 14 m, 11 about 3 m
 function encode(lat, lon, length = 10) {
-  if (length < 2 || (length < PAIR_LENGTH && length % 2 === 1) || length > 15) {
+  // (longer than 15: as the standard, 15)
+  length = Math.min(length, 15);
+  if (length < 2 || (length < PAIR_LENGTH && length % 2 === 1)) {
     throw new Error('a plus code has an even length of 2-10, or 11-15');
   }
   lat = Math.min(Math.max(lat, -LAT_MAX), LAT_MAX);
