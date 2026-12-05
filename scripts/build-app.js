@@ -98,7 +98,13 @@ function build(entry, out) {
     const body = file.endsWith('.json') ? `module.exports = ${source.trim()};` : source;
     parts.push(`/* ${name} */ [function (require, module, exports, process, Buffer, global, setImmediate, __dirname, __filename) {\n${body}\n}, ${deps}, ${JSON.stringify(path.dirname(name))}]`);
   }
+  // (when it was built, to tell one version from another: shown in the app)
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, '0');
+  // (the builder's own clock: the time on the wall where it was built)
+  const built = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}:${two(now.getMinutes())}`;
   const code = `/* built by scripts/build-app.js from MapSCII and the libraries listed in LICENSES.txt */
+self.DOTPATH_BUILD = ${JSON.stringify(built)};
 (function () {
 'use strict';
 var process = {env: {}, argv: [], platform: 'browser', versions: {}, exitCode: 0,

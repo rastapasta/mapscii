@@ -30,8 +30,9 @@ require('yargs')
     .option('folder', {type: 'string', describe: 'where the groups and accounts are kept', default: path.join(paths.data, 'groups')})
     .option('mail-command', {type: 'string', describe: 'a program that sends an email read on its input, e.g. "sendmail -t" (without: the codes are written here)'})
     .option('mail-from', {type: 'string', default: 'Dotpath <no-reply@localhost>', describe: 'the address the codes come from'})
+    .option('open-accounts', {type: 'boolean', default: false, describe: 'TESTING ONLY: log in with a username alone (no email, password or code); invitations work for anyone'})
     .option('gif-key', {type: 'string', describe: 'a Tenor API key (Google Cloud), for GIFs in the chats; or the TENOR_KEY environment variable'}), async (argv) => {
-    const server = new GroupServer(Object.assign({folder: argv.folder, gifKey: argv.gifKey || process.env.TENOR_KEY || null},
+    const server = new GroupServer(Object.assign({folder: argv.folder, openAccounts: argv.openAccounts, gifKey: argv.gifKey || process.env.TENOR_KEY || null},
       argv.mailCommand ? {mail: mailBy(argv.mailCommand, argv.mailFrom)} : {}));
     try {
       const port = await server.listen(argv.port, argv.host);

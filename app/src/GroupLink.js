@@ -66,6 +66,11 @@ class GroupLink {
     return this.api(server, 'resend', {email}, null);
   }
 
+  // A test server's way in: a username only (see GroupServer's openAccounts)
+  async quick(server, details) {
+    return this._loggedIn(server, await this.api(server, 'quick', details, null));
+  }
+
   async login(server, email, password) {
     return this._loggedIn(server, await this.api(server, 'login', {email, password}, null));
   }
@@ -84,6 +89,81 @@ class GroupLink {
     this.account.user = user;
     this._write(ACCOUNT, this.account);
     return user;
+  }
+
+  // ---- status: pictures, videos, music and words shown to the people of one's groups for a day ----
+
+  // The statuses we see: [{user, mine, statuses: [{id, at, until, instant, caption, items, seen, viewers (ours)}]}]
+  async statuses() {
+    return (await this.api(this.account.server, 'statuses')).people;
+  }
+
+  // A new status: items are {kind: 'text', text, bg} or {blob, name} (sent first); instant: seen once by each;
+  // reshare: the others may share it in their own status
+  async postStatus({items, caption = '', instant = false, reshare = false}) {
+    const sent = [];
+    for (const item of items) {
+      if (item.blob) sent.push({file: (await this._send('statusup', item.blob, item.name)).id});
+      else sent.push(item);
+    }
+    return (await this.api(this.account.server, 'status', {items: sent, caption, instant, reshare})).status;
+  }
+
+  // A conversation of two with someone of a group (made the first time); resolves with its entry
+  directMessage(groupId, memberId) {
+    const ref = Math.random().toString(36).slice(2);
+    this.dmWaiting = this.dmWaiting || new Map();
+    return new Promise((resolve, reject) => {
+      this.dmWaiting.set(ref, {resolve, reject});
+      this.send(groupId, {t: 'dm', with: memberId, ref});
+      setTimeout(() => {
+        if (this.dmWaiting.delete(ref)) reject(new Error('the server didn\'t answer'));
+      }, 10000);
+    });
+  }
+
+  // Shares someone's status (they allowed it) in ours
+  async reshareStatus(id) {
+    return (await this.api(this.account.server, 'statusreshare', {id})).status;
+  }
+
+  statusSeen(id) {
+    return this.api(this.account.server, 'statusseen', {id});
+  }
+
+  deleteStatus(id) {
+    return this.api(this.account.server, 'statusdelete', {id});
+  }
+
+  // A status's picture, video or music, as a Blob
+  async statusFile(fileId) {
+    const base = String(this.account.server).replace(/^ws/, 'http').replace(/\/+$/, '');
+    let res;
+    try {
+      res = await this.fetch(`${base}/api/statusfile?id=${encodeURIComponent(fileId)}`, {headers: {Authorization: `Bearer ${this.account.session}`}});
+    } catch (error) {
+      throw new Error('the server could not be reached');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw Object.assign(new Error(data.error || `the server said ${res.status}`), {status: res.status});
+    }
+    return res.blob();
+  }
+
+  // Sends a file's bytes to the account's server (op: its request); resolves with {id, name, type, size}
+  async _send(op, blob, name) {
+    const base = String(this.account.server).replace(/^ws/, 'http').replace(/\/+$/, '');
+    let res;
+    try {
+      res = await this.fetch(`${base}/api/${op}`, {method: 'POST', body: blob,
+        headers: {'Content-Type': blob.type || 'application/octet-stream', 'X-Name': encodeURIComponent(name || 'file'), Authorization: `Bearer ${this.account.session}`}});
+    } catch (error) {
+      throw new Error('the server could not be reached');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `the server said ${res.status}`);
+    return data.file;
   }
 
   // Logs out: the session ends on the server too, and the groups are forgotten on this phone
@@ -111,6 +191,7 @@ class GroupLink {
     for (const g of groups) {
       if (this.get(g.id)) continue;
       const entry = this._entry({server: this.account.server, id: g.id, name: g.name});
+      entry.dm = !!g.dm;
       this.entries.push(entry);
       this._connect(entry);
     }
@@ -366,6 +447,7 @@ class GroupLink {
         entry.group = m.group;
         entry.id = m.group.id;
         entry.name = m.group.name;
+        entry.dm = !!m.group.dm;
         entry.messages = (m.history || []).slice(-KEEP);
         // (what waited is either in the history now, or still on its way in the outbox)
         entry.pending = entry.pending.filter((p) => !entry.messages.some((x) => x.ref === p.ref));
@@ -420,6 +502,7 @@ class GroupLink {
       case 'online': {
         const who = member(m.id);
         if (who) who.online = m.on;
+        if (who && m.at) who.lastActive = m.at;
         return this.onEvent('online', entry, who);
       }
       case 'call':
@@ -442,6 +525,20 @@ class GroupLink {
         if (entry.first) return this._failed(entry, 'the group is not known');
         this.forget(entry.id);
         return this.onEvent('removed', entry, m.why);
+      // a new conversation of ours (someone wrote to us directly): the list again
+      case 'groups':
+        return this.refresh().then(() => this.onEvent('groups', entry), () => null);
+      case 'dmready': {
+        const waiting = this.dmWaiting && this.dmWaiting.get(m.ref);
+        if (waiting) {
+          this.dmWaiting.delete(m.ref);
+          this.refresh().then(() => waiting.resolve(this.get(m.id)), waiting.reject);
+        }
+        return null;
+      }
+      // someone's statuses changed (a new one, or ours seen)
+      case 'status':
+        return this.onEvent('status', entry, m.from);
       case 'error':
         if (entry.first && entry.done) {
           const done = entry.done;

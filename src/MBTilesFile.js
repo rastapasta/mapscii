@@ -12,7 +12,10 @@ function loadSqlite() {
     return emitWarning.call(process, warning, ...rest);
   };
   try {
-    return require('node:sqlite');
+    // (Node's own loader first: some tools that load modules their own way, e.g. older test runners on Node 22,
+    // don't know node:sqlite)
+    const builtin = typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:sqlite') : null;
+    return builtin || require('node:sqlite');
   } catch (error) {
     throw new Error(`MBTiles files need Node.js 22.5 or later (this is ${process.version})`);
   } finally {

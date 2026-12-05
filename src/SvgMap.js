@@ -82,6 +82,28 @@ async function render(tileSource, {center, zoom, width = 1200, height = 800, ove
       for (const feature of layer.tree.all()) {
         const id = (feature.style && feature.style.id) || name;
         const type = feature.style && feature.style.type;
+        if (type === 'symbol' && name === 'road_label' && feature.label) {
+          // a street's name: along the longest stretch of the street on the screen (its first point is often off it,
+          // zoomed in), turned with it
+          const line = (Array.isArray(feature.points[0]) ? feature.points[0] : feature.points).map(project);
+          let best = null;
+          for (let i = 1; i < line.length; i++) {
+            const part = clip(line[i - 1], line[i], width, height);
+            if (!part) continue;
+            const [[ax, ay], [bx, by]] = part;
+            const mx = (ax + bx) / 2;
+            const my = (ay + by) / 2;
+            const length = Math.hypot(bx - ax, by - ay);
+            if (!best || length > best.length) best = {x: mx, y: my, length, angle: Math.atan2(by - ay, bx - ax) * 180 / Math.PI};
+          }
+          if (best) {
+            // (upright: never upside down)
+            if (best.angle > 90) best.angle -= 180;
+            if (best.angle < -90) best.angle += 180;
+            labels.push({text: feature.label, x: best.x, y: best.y, layer: name, id, sort: feature.sort || 99, along: best});
+          }
+          continue;
+        }
         if (type === 'symbol') {
           const anchor = feature.points.length ? (Array.isArray(feature.points[0]) ? feature.points[0][0] : feature.points[0]) : null;
           // a name belongs to its own tile, so it doesn't show where a neighbour is missing
@@ -171,7 +193,7 @@ async function render(tileSource, {center, zoom, width = 1200, height = 800, ove
   }
 
   // the most important first, each name once nearby
-  const ranks = {country_label: 0, state_label: 1, place_label: 2, marine_label: 3, water_label: 4, airport_label: 5, rail_station_label: 6, poi_label: 7, road_label: 8};
+  const ranks = {country_label: 0, state_label: 1, place_label: 2, marine_label: 3, water_label: 4, airport_label: 5, road_label: 6, rail_station_label: 7, poi_label: 8};
   const rank = (l) => l.layer in ranks ? ranks[l.layer] : 9;
   const sizeOf = (l) => l.layer === 'country_label' ? 15 : l.layer === 'place_label' ? (/city/.test(l.id) ? 15 : /town/.test(l.id) ? 13 : 11) : 10.5;
   labels.sort((a, b) => rank(a) - rank(b) || a.sort - b.sort);
@@ -185,6 +207,19 @@ async function render(tileSource, {center, zoom, width = 1200, height = 800, ove
     if (placed.some((p) => p.text === l.text && Math.hypot(p.x - l.x, p.y - l.y) < 300)) continue;
     const size = sizeOf(l);
     const w = textWidth(l.text, size);
+    if (l.along) {
+      // a street's name: only where the stretch is about as long as the name; its room is the turned box's
+      if (l.along.length < w * 0.75) continue;
+      const a = l.along.angle * Math.PI / 180;
+      const bw = Math.abs(w * Math.cos(a)) + Math.abs(size * Math.sin(a)) + 6;
+      const bh = Math.abs(w * Math.sin(a)) + Math.abs(size * Math.cos(a)) + 6;
+      const turned = {x: l.x - bw / 2, y: l.y - bh / 2, w: bw, h: bh};
+      if (!free(turned)) continue;
+      taken.push(turned);
+      placed.push(l);
+      labelParts.push(`<g transform="translate(${num(l.x)} ${num(l.y)}) rotate(${num(l.along.angle)})">${label(l.text, -w / 2, size * 0.35, size, 'normal', PAPER.text)}</g>`);
+      continue;
+    }
     const box = {x: l.x - w / 2 - 4, y: l.y - size - 3, w: w + 8, h: size * 1.3 + 6};
     if (!free(box)) continue;
     taken.push(box);
@@ -226,6 +261,24 @@ function pathOf(points, closed) {
     last = p;
   }
   return closed ? d + 'Z' : d;
+}
+
+// The part of the segment a-b inside the screen (Liang-Barsky), or null
+function clip([ax, ay], [bx, by], width, height) {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dy = by - ay;
+  for (const [p, q] of [[-dx, ax], [dx, width - ax], [-dy, ay], [dy, height - ay]]) {
+    if (p === 0) {
+      if (q < 0) return null;
+    } else {
+      const t = q / p;
+      if (p < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+    }
+  }
+  return t0 < t1 ? [[ax + t0 * dx, ay + t0 * dy], [ax + t1 * dx, ay + t1 * dy]] : null;
 }
 
 // About how wide text is in pixels

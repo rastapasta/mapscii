@@ -52,18 +52,27 @@ function logMail(to, subject, text) {
 class GroupServer {
   // folder: where the groups and accounts are kept (null: nowhere); mail(to, subject, text): sends an email
   // gifKey: a Tenor key, for the chats' GIFs; fetch: how the server reaches Tenor
-  constructor({folder = null, mail = logMail, gifKey = null, fetch = typeof global.fetch === 'function' ? global.fetch : null} = {}) {
+  // mailDelivery: 'log' when mail only writes the codes down (as without a mail command), for the app to say so
+  // openAccounts: a test server, where a username is enough to log in (no email, password or code) and an
+  // invitation works for anyone with its code
+  // lan: the address other phones on the Wi-Fi open the app at (a test server's), for invitation links
+  constructor({folder = null, mail = logMail, mailDelivery = null, gifKey = null, openAccounts = false, lan = null, fetch = typeof global.fetch === 'function' ? global.fetch : null} = {}) {
+    this.openAccounts = openAccounts;
+    this.lan = lan;
     this.folder = folder;
     this.gifKey = gifKey;
     this.fetch = fetch;
     this.groups = new Map();
-    this.accounts = new Accounts({mail, onChange: () => this._saveSoon()});
+    this.accounts = new Accounts({mail, onChange: () => this._saveSoon(), delivery: mailDelivery || (mail === logMail ? 'log' : 'email')});
     // the files sent in the chats, kept in memory when there is no folder: {group-file: Buffer}
     this.blobs = new Map();
     // an invitation's code -> {group, member}
     this.byCode = new Map();
     // member id -> Set of sockets
     this.sockets = new Map();
+    // status: account id -> [{id, at, until, instant, caption, items, seen}]; the files of statuses: id -> {owner, ...}
+    this.statuses = new Map();
+    this.statusFiles = {};
     this.wss = new WebSocket.Server({noServer: true, maxPayload: LIMITS.frame});
     this.wss.on('connection', (ws) => this._connected(ws));
     if (folder) this._load();
@@ -79,6 +88,8 @@ class GroupServer {
       data = {};
     }
     this.accounts.load(data);
+    for (const [id, list] of Array.isArray(data.statuses) ? data.statuses : []) if (Array.isArray(list)) this.statuses.set(id, list);
+    this.statusFiles = data.statusFiles && typeof data.statusFiles === 'object' ? data.statusFiles : {};
     for (const group of Array.isArray(data.groups) ? data.groups : []) {
       if (!group || !group.id || !Array.isArray(group.members)) continue;
       group.messages = Array.isArray(group.messages) ? group.messages : [];
@@ -108,7 +119,8 @@ class GroupServer {
     fs.mkdirSync(this.folder, {recursive: true});
     const file = path.join(this.folder, 'groups.json');
     const groups = [...this.groups.values()].map((g) => Object.assign({}, g, {call: undefined}));
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(Object.assign({groups}, this.accounts.toJSON())), {mode: 0o600});
+    this._pruneStatuses();
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(Object.assign({groups, statuses: [...this.statuses.entries()], statusFiles: this.statusFiles}, this.accounts.toJSON())), {mode: 0o600});
     fs.renameSync(`${file}.tmp`, file);
   }
 
@@ -117,11 +129,11 @@ class GroupServer {
   // The group as a member sees it: its people (the admin also sees who is invited and their codes), the routes,
   // the call; the chat's history only for those in the chat
   view(group, me) {
-    const visible = group.members.filter((m) => m.joined || me.admin);
+    const visible = group.members.filter((m) => m.joined || me.admin || m.invitedBy === me.id);
     return {
-      id: group.id, name: group.name, created: group.created, you: me.id, admin: !!me.admin, inChat: !!me.inChat,
+      id: group.id, name: group.name, dm: !!group.dm, created: group.created, you: me.id, admin: !!me.admin, inChat: !!me.inChat,
       members: visible.map((m) => this.person(m, me)),
-      routes: group.routes, call: group.call,
+      routes: group.routes, call: group.call, pinned: me.inChat ? (group.pinned || []) : [],
     };
   }
 
@@ -129,9 +141,10 @@ class GroupServer {
   person(m, viewer) {
     const account = m.account ? this.accounts.byId.get(m.account) : null;
     const out = {id: m.id, name: account ? account.username : m.name, avatar: (account && account.picture) || '🙂', bio: account ? account.bio : '',
+      thought: account ? Accounts.liveThought(account) : null, lastActive: (account && account.lastActive) || null,
       colour: m.colour, admin: !!m.admin, inChat: !!m.inChat, joined: !!m.joined,
       online: (this.sockets.get(m.id) || new Set()).size > 0, position: m.position || null};
-    if (viewer && viewer.admin && !m.joined) Object.assign(out, {code: m.code, email: m.email, phone: m.phone || ''});
+    if (viewer && (viewer.admin || m.invitedBy === viewer.id) && !m.joined) Object.assign(out, {code: m.code, email: m.email, phone: m.phone || '', invitedBy: m.invitedBy || null});
     return out;
   }
 
@@ -278,7 +291,38 @@ class GroupServer {
 
   // The groups an account is in: [{id, name}]
   groupsOf(account) {
-    return [...this.groups.values()].filter((g) => this.memberOf(g, account)).map((g) => ({id: g.id, name: g.name}));
+    return [...this.groups.values()].filter((g) => this.memberOf(g, account)).map((g) => ({id: g.id, name: g.name, dm: !!g.dm}));
+  }
+
+  // A conversation of two (a direct message): found, or made, between two accounts that share a group. It is a
+  // chat like a group's (files, voice notes, calls...), with no admin and no invitations
+  dm(account, other) {
+    const ids = [account.id, other.id].sort().join(' ');
+    for (const g of this.groups.values()) {
+      if (g.dm && g.members.map((m) => m.account).sort().join(' ') === ids) return g;
+    }
+    if (this.groups.size >= LIMITS.groups) throw new Error('this server has too many groups');
+    const group = {id: code(12), name: '', dm: true, created: new Date().toISOString(), members: [], messages: [], routes: {}, files: {}, call: null};
+    this._member(group, {account, inChat: true});
+    this._member(group, {account: other, inChat: true});
+    this._index(group);
+    this._saveSoon();
+    return group;
+  }
+
+  // Tells an account's phones that its list of groups changed (a new conversation)
+  _tellAccount(accountId, message) {
+    const told = new Set();
+    for (const g of this.groups.values()) {
+      for (const m of g.members) {
+        if (m.account !== accountId) continue;
+        for (const ws of this.sockets.get(m.id) || []) {
+          if (told.has(ws)) continue;
+          told.add(ws);
+          send(ws, message);
+        }
+      }
+    }
   }
 
   // Makes a group with an account as its admin; returns {group, member}
@@ -308,7 +352,7 @@ class GroupServer {
     const found = this.byCode.get(String(inviteCode || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
     if (!found) throw new Error('this invitation is not known (it was used, or cancelled)');
     const {group, member} = found;
-    if (member.email && member.email !== account.email) throw new Error('this invitation is for another email: log in with the account of the email it was sent to');
+    if (!this.openAccounts && member.email && member.email !== account.email) throw new Error('this invitation is for another email: log in with the account of the email it was sent to');
     if (this.memberOf(group, account)) throw new Error('you are in this group already');
     this.byCode.delete(member.code);
     member.code = null;
@@ -378,6 +422,8 @@ class GroupServer {
       } catch (error) {
         return send(ws, {t: 'error', error: 'not JSON'});
       }
+      // (the last time this person did something, kept on their account; a minute is near enough)
+      if (ws.who) this._active(ws.who.member);
       try {
         this._handle(ws, m || {});
       } catch (error) {
@@ -392,9 +438,22 @@ class GroupServer {
       if (set && !set.size) {
         this.sockets.delete(member.id);
         if (group.call && group.call.people.includes(member.id)) this._leaveCall(group, member);
-        this._tell(group, {t: 'online', group: group.id, id: member.id, on: false});
+        const at = this._active(member, true);
+        this._tell(group, {t: 'online', group: group.id, id: member.id, on: false, at});
       }
     });
+  }
+
+  // Notes that a person is active now (on their account, seen in all their groups); gives the time
+  _active(member, now = false) {
+    const account = member.account && this.accounts.byId.get(member.account);
+    if (!account) return null;
+    const at = Date.now();
+    if (now || !account.lastActive || at - Date.parse(account.lastActive) > 60000) {
+      account.lastActive = new Date(at).toISOString();
+      this._saveSoon();
+    }
+    return account.lastActive;
   }
 
   // The socket now speaks for this person
@@ -403,6 +462,7 @@ class GroupServer {
     if (!this.sockets.has(member.id)) this.sockets.set(member.id, new Set());
     const first = !this.sockets.get(member.id).size;
     this.sockets.get(member.id).add(ws);
+    this._active(member, true);
     send(ws, {t: 'welcome', group: this.view(group, member), history: this._history(group, member)});
     if (first) this._tell(group, {t: 'online', group: group.id, id: member.id, on: true}, (m) => m !== member);
   }
@@ -479,6 +539,41 @@ class GroupServer {
         }
         if (typeof m.ref === 'string') msg.ref = m.ref.slice(0, 24);
         return this._post(group, msg);
+      }
+      case 'dm': {
+        // a conversation of two with someone of this group
+        const target = group.members.find((x) => x.id === m.with && x.joined && x.account);
+        const other = target && this.accounts.byId.get(target.account);
+        if (!other || target === member) throw new Error('a direct message is for someone else in the group');
+        const account = this.accounts.byId.get(member.account);
+        const conversation = this.dm(account, other);
+        this._tellAccount(other.id, {t: 'groups'});
+        return send(ws, {t: 'dmready', group: group.id, id: conversation.id, ref: m.ref});
+      }
+      case 'react': {
+        // an emoji on a message, one per person (the same again takes it away)
+        if (!member.inChat) throw new Error('you are not in the chat');
+        const msg = group.messages.find((x) => x.id === m.id && x.from && x.kind !== 'deleted' && GroupServer.sees(x, member));
+        if (!msg) throw new Error('that message is no longer here');
+        const emoji = String(m.emoji || '').trim();
+        if (emoji && (emoji.length > 16 || /[<>&"\w]/.test(emoji))) throw new Error('a reaction is an emoji');
+        msg.reactions = msg.reactions || {};
+        if (!emoji || msg.reactions[member.id] === emoji) delete msg.reactions[member.id];
+        else msg.reactions[member.id] = emoji;
+        return this._update(group, msg);
+      }
+      case 'pin': {
+        // a message kept at the top of the chat, for everyone in it (three at most: the oldest goes)
+        if (!member.inChat) throw new Error('you are not in the chat');
+        const msg = group.messages.find((x) => x.id === m.id && x.from && !x.to && x.kind !== 'deleted');
+        if (!msg) throw new Error('that message can\'t be pinned');
+        group.pinned = (group.pinned || []).filter((id) => id !== msg.id && group.messages.some((x) => x.id === id));
+        if (m.on !== false) {
+          group.pinned.unshift(msg.id);
+          group.pinned = group.pinned.slice(0, 3);
+          this._post(group, {kind: 'system', text: `${member.name} pinned a message`});
+        }
+        return this._tellGroup(group);
       }
       case 'got':
       case 'seen': {
@@ -585,11 +680,15 @@ class GroupServer {
         return;
       }
       case 'invite': {
-        // by their email: only an account with that email can use the code
-        admin();
-        const email = Accounts.email(m.email);
+        // by their email: only an account with that email can use the code. The admin, or anyone in the chat (who
+        // brings them into the chat: only the admin invites someone to share without chatting)
+        if (!member.admin && !member.inChat) throw new Error('only people in the chat can invite');
+        if (group.dm) throw new Error('a direct conversation is for two: make a group to invite people');
+        // (a test server invites by name alone too)
+        const email = this.openAccounts && !m.email ? `invited.${code(8).toLowerCase()}@test.local` : Accounts.email(m.email);
         if (group.members.some((x) => x.email === email)) throw new Error(`${email} is in the group, or invited, already`);
-        const invited = this._member(group, {name: m.name, email, phone: m.phone, inChat: m.chat !== false});
+        const invited = this._member(group, {name: m.name, email, phone: m.phone, inChat: member.admin ? m.chat !== false : true});
+        invited.invitedBy = member.id;
         send(ws, {t: 'invited', group: group.id, member: this.person(invited, member), ref: m.ref});
         return this._tellGroup(group);
       }
@@ -604,7 +703,8 @@ class GroupServer {
         return this._tellGroup(group);
       }
       case 'remove':
-        admin();
+        // (the one who invited someone may cancel the invitation, before it is used)
+        if (!member.admin && !(target() && !target().joined && target().invitedBy === member.id)) admin();
         if (target() === member) throw new Error('to leave, end the group');
         return this._remove(group, target(), 'removed');
       case 'leave':
@@ -665,6 +765,10 @@ class GroupServer {
       this._fileRequest(m[1], url, req, res, answer, headers);
       return true;
     }
+    if (m[1] === 'statusup' || m[1] === 'statusfile') {
+      this._statusFileRequest(m[1], url, req, res, answer, headers);
+      return true;
+    }
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
@@ -688,7 +792,18 @@ class GroupServer {
         else if (op === 'forgot') out = await this.accounts.forgot(input);
         else if (op === 'reset') out = await this.accounts.reset(input);
         else if (op === 'me') out = {user: Accounts.public(account(), true)};
+        // what kind of server this is: open accounts (a test server), and how codes are sent
+        else if (op === 'info') out = {openAccounts: this.openAccounts, delivery: this.accounts.delivery, lan: this.lan || null};
+        else if (op === 'quick') {
+          if (!this.openAccounts) throw Object.assign(new Error('this server needs an email and a password'), {status: 403});
+          out = await this.accounts.quick(input);
+        }
         else if (op === 'mine') out = {groups: this.groupsOf(account())};
+        else if (op === 'statuses') out = {people: this.statusList(account())};
+        else if (op === 'status') out = {status: this.postStatus(account(), input)};
+        else if (op === 'statusseen') out = this.statusSeen(account(), input);
+        else if (op === 'statusdelete') out = this.deleteStatus(account(), input);
+        else if (op === 'statusreshare') out = {status: this.reshareStatus(account(), input)};
         else if (op === 'gifs') {
           account();
           out = {gifs: await this.gifs(url.searchParams.get('q'))};
@@ -769,6 +884,205 @@ class GroupServer {
       this._receipt(group, msg);
       this._saveSoon();
     }
+    res.writeHead(200, Object.assign({}, headers, {'Content-Type': file.type, 'Content-Length': data.length, 'Cache-Control': 'private, no-store'}));
+    res.end(data);
+  }
+
+  // ---- status: what each person shows the people of their groups for a day (pictures, videos, music, words, or
+  // several of them); an instant is seen once by each, then gone for them ----
+
+  // The accounts that share a group with this one (it too)
+  _sharers(account) {
+    const out = new Set([account.id]);
+    for (const group of this.groups.values()) {
+      if (!group.members.some((m) => m.account === account.id && m.joined)) continue;
+      for (const m of group.members) if (m.joined && m.account) out.add(m.account);
+    }
+    return out;
+  }
+
+  // Tells the people who share a group with this account that its statuses changed
+  _tellStatus(account) {
+    const sharers = this._sharers(account);
+    const told = new Set();
+    for (const group of this.groups.values()) {
+      for (const m of group.members) {
+        if (!m.account || !sharers.has(m.account)) continue;
+        for (const ws of this.sockets.get(m.id) || []) {
+          if (told.has(ws)) continue;
+          told.add(ws);
+          send(ws, {t: 'status', from: account.id});
+        }
+      }
+    }
+  }
+
+  // The statuses gone (a day old), and their files
+  _pruneStatuses() {
+    const now = Date.now();
+    const gone = [];
+    for (const [id, list] of this.statuses) {
+      const kept = list.filter((st) => st.until > now);
+      gone.push(...list.filter((st) => st.until <= now));
+      if (kept.length) this.statuses.set(id, kept);
+      else this.statuses.delete(id);
+    }
+    for (const st of gone) this._releaseFiles(st);
+  }
+
+  // The live statuses that show a file: [[owner, status]]
+  _holders(fileId) {
+    const now = Date.now();
+    const out = [];
+    for (const [owner, list] of this.statuses) {
+      for (const st of list) if (st.until > now && st.items.some((item) => item.file && item.file.id === fileId)) out.push([owner, st]);
+    }
+    return out;
+  }
+
+  // The files of a status taken away, dropped when no other status shows them (a reshare does)
+  _releaseFiles(st) {
+    for (const item of st.items) if (item.file && !this._holders(item.file.id).length) this._dropStatusFile(item.file.id);
+  }
+
+  _dropStatusFile(id) {
+    delete this.statusFiles[id];
+    this._dropFile({id: 'status', files: {}}, id);
+  }
+
+  // A new status: {items: [{kind: 'text', text, bg} or {file: id}], caption, instant}; lasts a day
+  postStatus(account, input) {
+    const items = [];
+    for (const item of (Array.isArray(input.items) ? input.items : []).slice(0, 10)) {
+      if (item && item.kind === 'text') {
+        const text = clip(item.text, 700);
+        if (text) items.push({kind: 'text', text, bg: /^#[0-9a-f]{6}$/i.test(item.bg) ? item.bg : '#0f766e'});
+      } else if (item && item.file) {
+        const file = this.statusFiles[item.file];
+        if (!file || file.owner !== account.id) throw Object.assign(new Error('that file is no longer here: send it again'), {status: 400});
+        items.push({kind: fileKind(file.type), file: {id: file.id, type: file.type, name: file.name, size: file.size}});
+      }
+    }
+    if (!items.length) throw Object.assign(new Error('a status needs a picture, a video, music or some words'), {status: 400});
+    this._pruneStatuses();
+    const now = Date.now();
+    const status = {id: code(10), at: new Date(now).toISOString(), until: now + 24 * 3600000, instant: !!input.instant, caption: clip(input.caption || '', 300, true), items, seen: [],
+      reshare: !!input.reshare && !input.instant};
+    const list = this.statuses.get(account.id) || [];
+    list.push(status);
+    this.statuses.set(account.id, list.slice(-30));
+    this._saveSoon();
+    this._tellStatus(account);
+    return status;
+  }
+
+  // The statuses this account sees: its own first (with who saw them), then the others', those not seen yet first
+  statusList(viewer) {
+    const now = Date.now();
+    const people = [];
+    for (const id of this._sharers(viewer)) {
+      const owner = this.accounts.byId.get(id);
+      if (!owner) continue;
+      const mine = id === viewer.id;
+      const list = (this.statuses.get(id) || []).filter((st) => st.until > now && (mine || !(st.instant && st.seen.includes(viewer.id))));
+      if (!list.length) continue;
+      people.push({user: Accounts.public(owner), mine, statuses: list.map((st) => Object.assign({id: st.id, at: st.at, until: st.until, instant: st.instant, caption: st.caption,
+        reshare: !!st.reshare, from: st.from || null,
+        items: st.items, seen: mine || st.seen.includes(viewer.id)}, mine ? {viewers: st.seen.map((v) => (this.accounts.byId.get(v) || {}).username).filter(Boolean)} : {}))});
+    }
+    const newest = (p) => p.statuses[p.statuses.length - 1].at;
+    return people.sort((a, b) => (b.mine - a.mine) || (a.statuses.every((st) => st.seen) - b.statuses.every((st) => st.seen)) || newest(b).localeCompare(newest(a)));
+  }
+
+  // Seen: told to its owner (an instant is then gone for this person)
+  statusSeen(viewer, {id}) {
+    for (const [owner, list] of this.statuses) {
+      const st = list.find((x) => x.id === id);
+      if (!st) continue;
+      if (owner !== viewer.id && this._sharers(viewer).has(owner) && !st.seen.includes(viewer.id)) {
+        st.seen.push(viewer.id);
+        this._saveSoon();
+        const account = this.accounts.byId.get(owner);
+        if (account) this._tellStatus(account);
+      }
+      return {};
+    }
+    return {};
+  }
+
+  // Takes a status of one's own away, with its files
+  deleteStatus(account, {id}) {
+    const list = this.statuses.get(account.id) || [];
+    const st = list.find((x) => x.id === id);
+    if (!st) return {};
+    this.statuses.set(account.id, list.filter((x) => x !== st));
+    this._releaseFiles(st);
+    this._saveSoon();
+    this._tellStatus(account);
+    return {};
+  }
+
+  // Shares someone's status in one's own, when they allowed it (the same pictures, and whose it was)
+  reshareStatus(account, {id}) {
+    for (const [owner, list] of this.statuses) {
+      const st = list.find((x) => x.id === id && x.until > Date.now());
+      if (!st) continue;
+      if (owner === account.id || !this._sharers(account).has(owner)) break;
+      if (!st.reshare || st.instant) throw Object.assign(new Error('its owner keeps this status to themselves'), {status: 403});
+      const by = st.from || {id: owner, username: (this.accounts.byId.get(owner) || {}).username || 'someone'};
+      const now = Date.now();
+      const copy = {id: code(10), at: new Date(now).toISOString(), until: now + 24 * 3600000, instant: false, caption: st.caption, items: st.items.map((item) => Object.assign({}, item)),
+        seen: [], reshare: false, from: by};
+      const mine = this.statuses.get(account.id) || [];
+      mine.push(copy);
+      this.statuses.set(account.id, mine.slice(-30));
+      this._saveSoon();
+      this._tellStatus(account);
+      return copy;
+    }
+    throw Object.assign(new Error('this status is no longer here'), {status: 404});
+  }
+
+  // A status's file: sent by its owner (POST statusup, its bytes, X-Name and Content-Type), or fetched (GET
+  // statusfile?id=) by its owner or someone who shares a group with them (an instant: until they have seen it)
+  _statusFileRequest(op, url, req, res, answer, headers) {
+    const account = this.accounts.bySession(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+    if (!account) return answer(401, {error: 'log in again'});
+    if (op === 'statusup') {
+      if (+req.headers['content-length'] > LIMITS.file) return answer(413, {error: `a file can be ${LIMITS.file / 1e6} MB at most`});
+      const parts = [];
+      let size = 0;
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > LIMITS.file) return req.destroy();
+        parts.push(chunk);
+      });
+      req.on('end', () => {
+        if (size > LIMITS.file) return;
+        const type = /^(image|video|audio)\/[\w.+-]+$/.test(String(req.headers['content-type'] || '')) ? req.headers['content-type'] : null;
+        if (!type) return answer(415, {error: 'a status takes pictures, videos and music'});
+        let name = 'file';
+        try {
+          name = decodeURIComponent(String(req.headers['x-name'] || 'file'));
+        } catch (error) {
+          name = 'file';
+        }
+        const id = code(12);
+        this.statusFiles[id] = {id, owner: account.id, type, name: clip(name, 120, true).replace(/[\\/]/g, '_') || 'file', size, at: Date.now()};
+        this._keepFile({id: 'status'}, id, Buffer.concat(parts));
+        this._saveSoon();
+        answer(200, {file: {id, name: this.statusFiles[id].name, type, size}});
+      });
+      return;
+    }
+    const id = url.searchParams.get('id') || '';
+    const file = this.statusFiles[id];
+    // (any live status showing it, the owner's or a reshare, that this person sees)
+    const sharers = this._sharers(account);
+    const allowed = file && this._holders(id).some(([owner, st]) => owner === account.id || (sharers.has(owner) && !(st.instant && st.seen.includes(account.id))));
+    if (!allowed) return answer(404, {error: 'this status is no longer here'});
+    const data = this._readFile({id: 'status'}, id);
+    if (!data) return answer(404, {error: 'this status is no longer here'});
     res.writeHead(200, Object.assign({}, headers, {'Content-Type': file.type, 'Content-Length': data.length, 'Cache-Control': 'private, no-store'}));
     res.end(data);
   }

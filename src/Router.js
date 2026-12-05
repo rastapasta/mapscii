@@ -13,8 +13,8 @@ const SPEEDS = {
   // town main roads have pavements and cycle lanes; only motorways are out
   bike: {motorway: null, trunk: 16, primary: 18, secondary: 18, tertiary: 18, street: 16, service: 14, path: 12},
   foot: {motorway: null, trunk: 4.5, primary: 4.5, secondary: 4.5, tertiary: 4.5, street: 4.5, service: 4.5, path: 4.5},
-  // motorcycles (and motorcycle taxis) also take tracks and paths, slowly
-  moto: {motorway: 80, trunk: 60, primary: 50, secondary: 40, tertiary: 35, street: 25, service: 20, path: 10, oneway: true},
+  // motorcycles (and motorcycle taxis) also take tracks and paths, slowly; in town they pass the queues of cars
+  moto: {motorway: 80, trunk: 60, primary: 52, secondary: 45, tertiary: 40, street: 30, service: 20, path: 10, oneway: true},
 };
 const MODES = {car: 'car', bike: 'bike', foot: 'foot', moto: 'moto', motorcycle: 'moto', motorbike: 'moto', okada: 'moto', walk: 'foot', bicycle: 'bike'};
 

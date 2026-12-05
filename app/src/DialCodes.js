@@ -1,5 +1,5 @@
 // The countries' telephone codes, to write a number as the whole world dials it (+233 24 123 4567), and the
-// country a phone most likely is in, from its language setting (en-GH: Ghana).
+// country a phone most likely is in, from its time zone or language setting (Africa/Douala: Cameroon; en-GH: Ghana).
 'use strict';
 
 // "ISO code, name, dialling code" (a few share a code: the United States and Canada, +1)
@@ -32,8 +32,28 @@ const COUNTRIES = LIST.split(';').map((entry) => {
   return {iso: m[1], name: m[2], code: m[3]};
 });
 
-// The country of a language setting ('en-GH' -> 'GH'), else the one given
-function guess(language, fallback = 'GH') {
+// the country of a time zone (the phone's clock setting says where it is better than its language: many phones are
+// set to US English anywhere)
+const ZONES = `Abidjan CI;Accra GH;Addis_Ababa ET;Algiers DZ;Asmara ER;Bamako ML;Bangui CF;Banjul GM;Bissau GW;Blantyre MW;Brazzaville CG;
+Bujumbura BI;Cairo EG;Casablanca MA;Conakry GN;Dakar SN;Dar_es_Salaam TZ;Djibouti DJ;Douala CM;Freetown SL;Gaborone BW;Harare ZW;Johannesburg ZA;
+Juba SS;Kampala UG;Khartoum SD;Kigali RW;Kinshasa CD;Lagos NG;Libreville GA;Lome TG;Luanda AO;Lubumbashi CD;Lusaka ZM;Malabo GQ;Maputo MZ;Maseru LS;
+Mbabane SZ;Mogadishu SO;Monrovia LR;Nairobi KE;Ndjamena TD;Niamey NE;Nouakchott MR;Ouagadougou BF;Porto-Novo BJ;Sao_Tome ST;Tripoli LY;Tunis TN;
+Windhoek NA;London GB;Dublin IE;Paris FR;Berlin DE;Madrid ES;Rome IT;Lisbon PT;Brussels BE;Amsterdam NL;Zurich CH;Vienna AT;Stockholm SE;Oslo NO;
+Copenhagen DK;Helsinki FI;Warsaw PL;Prague CZ;Budapest HU;Athens GR;Istanbul TR;Moscow RU;Kiev UA;Kyiv UA;Bucharest RO;New_York US;Chicago US;
+Denver US;Los_Angeles US;Phoenix US;Anchorage US;Toronto CA;Vancouver CA;Mexico_City MX;Sao_Paulo BR;Buenos_Aires AR;Bogota CO;Lima PE;Santiago CL;
+Caracas VE;Kolkata IN;Calcutta IN;Karachi PK;Dhaka BD;Dubai AE;Riyadh SA;Jakarta ID;Manila PH;Singapore SG;Shanghai CN;Hong_Kong HK;Tokyo JP;
+Seoul KR;Sydney AU;Melbourne AU;Auckland NZ`;
+const ZONE_COUNTRY = {};
+for (const entry of ZONES.split(';')) {
+  const [city, iso] = entry.trim().split(' ');
+  ZONE_COUNTRY[city] = iso;
+}
+
+// The country a phone is most likely in: its time zone's ('Africa/Douala' -> 'CM'), else its language setting's
+// ('en-GH' -> 'GH'), else the one given
+function guess(language, fallback = 'GH', zone = null) {
+  const city = String(zone || '').split('/').pop();
+  if (ZONE_COUNTRY[city]) return ZONE_COUNTRY[city];
   const region = String(language || '').split(/[-_]/)[1];
   const iso = region && region.toUpperCase();
   return COUNTRIES.some((c) => c.iso === iso) ? iso : fallback;

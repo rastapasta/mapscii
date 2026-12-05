@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0a0f0d">
 <meta name="description" content="Maps, satellite, relief and 3D views, plus codes and navigation that work offline - built on MapSCII">
 <meta name="color-scheme" content="dark light">
@@ -369,6 +369,10 @@
   .row small { display: block; color: var(--dim); font-size: 12.5px; line-height: 1.35; margin-top: 2px; }
   #panelbody .row select { max-width: 58%; }
   #panelbody .row .segment { flex: none; min-width: 52%; }
+  /* a choice of three or more: on its own line under its name, never over it */
+  #panelbody .row:has(.segment button:nth-child(3)) { flex-wrap: wrap; }
+  #panelbody .row:has(.segment button:nth-child(3)) .text { flex: 1 1 100%; }
+  #panelbody .row:has(.segment button:nth-child(3)) .segment { flex: 1 1 100%; min-width: 0; }
   #panelbody .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
   #panelbody .buttons button { min-height: 42px; }
   #panelbody p { color: var(--dim); font-size: 13.5px; margin: 4px 0 8px; }
@@ -519,7 +523,7 @@
   #groupsbtn svg.i { width: 16px; height: 16px; color: var(--accent); }
   #groupsbadge { position: absolute; top: -2px; right: -2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 700;
     line-height: 18px; color: #fff; background: #ef4444; box-shadow: 0 0 0 2px var(--bg); }
-  #groups { position: fixed; inset: 0; z-index: 22; display: flex; background: rgba(6, 10, 8, 0.55); backdrop-filter: blur(26px) saturate(1.4);
+  #groups { position: fixed; inset: 0; bottom: auto; height: 100%; z-index: 22; display: flex; background: rgba(6, 10, 8, 0.55); backdrop-filter: blur(26px) saturate(1.4);
     -webkit-backdrop-filter: blur(26px) saturate(1.4); animation: fade 0.18s ease-out; padding-top: env(safe-area-inset-top); }
   body.day #groups { background: rgba(240, 244, 240, 0.6); }
   #grail { width: 70px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
@@ -538,6 +542,15 @@
   .grsep { width: 30px; height: 2px; border-radius: 1px; background: var(--line); flex: none; }
   #grlist { display: flex; flex-direction: column; gap: 8px; align-items: center; }
   #grmain { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+  #grback { display: none; }
+  @media (max-width: 700px) {
+    #groups.chatting #grail { display: none; }
+    #groups.chatting #grback { display: grid; place-items: center; }
+    #groups.chatting #grhead { padding-left: 4px; }
+  }
+  /* cards opened from the chat (its look, a person, an invitation) show over it */
+  body:has(#groups:not([hidden])) .scrim, body:has(#archives:not([hidden])) .scrim { z-index: 28; background: rgba(0, 0, 0, 0.62);
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
   #grhead { display: flex; align-items: center; gap: 4px; margin: 10px 10px 6px; padding: 4px 4px 4px 12px; border-radius: 999px; background: var(--glass);
     border: 1px solid var(--line); box-shadow: var(--shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
   .grhash { color: var(--dim); display: grid; place-items: center; }
@@ -569,7 +582,7 @@
     background: var(--glass-strong); border: 1px solid var(--line); color: var(--accent); left: -36px; }
   .gmsg.mine .swipe { left: auto; right: -36px; }
   .gmsg .swipe svg.i { width: 16px; height: 16px; }
-  .bub { max-width: min(78%, 420px); padding: 7px 12px 8px; border-radius: 20px; background: var(--glass); border: 1px solid var(--line);
+  .bub { max-width: min(78vw, 420px); padding: 7px 12px 8px; border-radius: 20px; background: var(--glass); border: 1px solid var(--line);
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4); min-width: 0; }
   .gmsg:not(.mine):not(.cont) .bub { border-bottom-left-radius: 6px; }
   .gmsg.mine .bub { background: linear-gradient(135deg, var(--mine), rgba(255, 255, 255, 0.04)), var(--glass); border-color: var(--mine-line); }
@@ -603,7 +616,12 @@
     background: var(--glass-strong); border: 2px solid var(--pc, var(--line)); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25); }
   .gav img { width: 100%; height: 100%; object-fit: cover; }
   .bhead { flex-wrap: nowrap; white-space: nowrap; }
-  .bhead b { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  /* (the name is never squeezed to a letter: a long one ends in … at the bubble's edge) */
+  .bhead b { overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: none; }
+  /* (as wide as its widest line: the time and ticks under "Hi" fit in it) */
+  .bub { width: max-content; }
+  .bfoot { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 3px; white-space: nowrap; }
+  .bfoot small { color: var(--dim); font-size: 11px; }
   .gmsg.voice > .gav { visibility: hidden; }
   /* voice notes: a play button, the sound's shape (taller is louder, higher is a higher voice), a picture */
   .bvoice { display: grid; grid-template-columns: 44px 1fr 38px; align-items: center; gap: 4px 10px; min-width: 230px; padding: 2px 0; }
@@ -641,6 +659,12 @@
   #grbar.typing #grplus { color: var(--text) !important; background: var(--glass-strong) !important; box-shadow: none; }
   #grbar.typing #grcam { display: none; }
   #grsend { touch-action: none; }
+  /* the emoji and camera close together at the right: more room to type, and no emoji opened by mistake */
+  #gremojibtn, #grcam { width: 38px !important; min-width: 38px !important; }
+  #gremojibtn { margin-left: 4px; }
+  #simbar { display: flex; gap: 8px; margin-top: 8px; }
+  #simbar[hidden] { display: none; }
+  #simbar button { flex: 1; min-height: 38px; border-radius: 999px; font-size: 13.5px; }
   #grtext { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 16px;
     line-height: 24px; padding: 10px 6px; height: 44px; max-height: 130px; overflow-y: auto; }
   #grtext::placeholder { color: var(--dim); }
@@ -714,6 +738,10 @@
   .walls { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .walls button { aspect-ratio: 0.75; min-height: 0; border-radius: 16px; padding: 0; background-size: cover !important; font-size: 11px; color: #fff; text-shadow: 0 1px 3px #000; align-items: flex-end; padding-bottom: 6px; }
   .walls button.sel { box-shadow: 0 0 0 3px var(--accent) !important; }
+  /* (the name, and the picture icon of "My picture", stacked and inside the tile) */
+  .walls button { flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; padding: 0 4px 8px; overflow: hidden; text-align: center;
+    line-height: 1.15; border-radius: 18px !important; }
+  .walls button svg.i { width: 18px; height: 18px; flex: none; }
   .swatches { display: flex; flex-wrap: wrap; gap: 10px; }
   .swatches button { width: 42px; height: 42px; min-width: 42px; padding: 0; border-radius: 50%; }
   .swatches button.sel { box-shadow: 0 0 0 3px var(--text) !important; }
@@ -769,10 +797,41 @@
   .gmsg.sticker .bub { background: transparent !important; border: 0 !important; box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; padding: 0; }
   .gmsg.sticker .bhead { padding: 2px 8px; border-radius: 999px; background: var(--glass); width: fit-content; }
   .gmsg.mine.sticker .bhead { margin-left: auto; }
+  .gmsg.sticker .bfoot { padding: 2px 8px; border-radius: 999px; background: var(--glass); width: fit-content; margin-left: auto; }
   .bsticker { font-size: 92px; line-height: 1.1; filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.4)); }
   .bsticker img { width: 150px; height: 150px; object-fit: contain; display: block; }
   .pollform input[type=text], .eventform input { width: 100%; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--glass-strong); color: var(--text); font: inherit; font-size: 15px; outline: 0; margin-bottom: 8px; }
   /* the forms: making, joining, inviting, who you are */
+  .field { display: flex; flex-direction: column; gap: 4px; position: relative; }
+  .field .fielderr { color: #fca5a5; font-size: 12.5px; padding: 0 14px; }
+  .field .fielderr:empty, .field .fieldhint:empty { display: none; }
+  .field .fieldhint { color: var(--dim); font-size: 12px; padding: 0 14px; }
+  .field.bad input { border-color: #f87171 !important; box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.15); }
+  body.day .field .fielderr { color: #b91c1c; }
+  .field.pw input { padding-right: 52px; }
+  .field.pw .eye { position: absolute; right: 4px; top: 3px; width: 40px; min-width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; border: 0 !important; background: transparent !important; box-shadow: none !important; color: var(--dim); }
+  .grform .codebox { text-align: center; letter-spacing: 0.4em; font-size: 26px !important; font-weight: 700; min-height: 58px !important; font-variant-numeric: tabular-nums; }
+  .grform .sentto { margin: 0; color: var(--text); font-size: 14px; }
+  .testnote { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 16px; font-size: 13px; color: var(--text); background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.35); }
+  .testnote svg.i { width: 16px; height: 16px; color: #fbbf24; flex: none; margin-top: 1px; }
+  .serverstate { display: flex; align-items: center; gap: 8px; margin: 0 auto 4px; width: fit-content; padding: 5px 12px; border-radius: 999px; font-size: 12.5px; color: var(--dim);
+    background: var(--glass); border: 1px solid var(--line); }
+  .serverstate .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+  .serverstate.ok .dot { background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2); }
+  .serverstate.checking .dot { background: #fbbf24; animation: blink 1s infinite; }
+  .serverstate.bad { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); }
+  .serverstate.bad .dot { background: #ef4444; }
+  .advanced { margin: 8px 0; padding: 4px 14px; border-radius: 20px; background: var(--glass); border: 1px solid var(--line); font-size: 13px; }
+  .advanced[open] { padding-bottom: 12px; }
+  .advanced summary { cursor: pointer; color: var(--dim); padding: 8px 0; }
+  .advanced small { display: block; color: var(--dim); margin: 0 0 8px; }
+  .advanced input { width: 100%; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--glass-strong); color: var(--text); font: inherit; font-size: 15px; outline: 0; margin-bottom: 8px; }
+  .advanced button { min-height: 38px; border-radius: 999px; background: var(--glass-strong); border: 1px solid var(--line); }
+  .linkbtn { color: var(--accent) !important; background: none !important; border: 0 !important; box-shadow: none !important; }
+  .grform button.waiting { opacity: 0.75; }
+  .grform button.waiting::before { content: ""; width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .buildstamp { display: block; text-align: center; color: var(--faint); font-size: 11px; margin: 14px 0 4px; }
   .grform .steps { display: flex; flex-direction: column; gap: 8px; }
   .grform .steps div { display: grid; grid-template-columns: 76px 1fr; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 18px; background: var(--hover); font-size: 14px; }
   .grform .steps b { font-size: 13px; color: var(--accent); }
@@ -796,6 +855,161 @@
   .faces { display: flex; flex-wrap: wrap; gap: 6px; }
   .faces button { width: 42px; height: 42px; min-width: 42px; padding: 0; border-radius: 50%; font-size: 21px; overflow: hidden; }
   .faces button.sel { box-shadow: 0 0 0 2px var(--accent) !important; }
+  /* a photo from the phone: the first choice, wider, with its words */
+  .faces button.photo { width: auto; border-radius: 999px; padding: 0 14px 0 4px; gap: 8px; font-size: 13.5px; font-weight: 650; }
+  .faces button.photo img, .faces button.photo svg.i { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; flex: none; }
+  .faces button.photo svg.i { padding: 7px; background: var(--hover); }
+
+  /* ---- you, your thought, the statuses ---- */
+  .mecard { display: flex; align-items: center; gap: 14px; margin: 4px 0 10px; padding: 12px; border-radius: 26px; background: var(--glass); border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .mecard .text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .mecard .text b { font-size: 17px; }
+  .mecard .text small { color: var(--dim); font-size: 11.5px; }
+  .gav.big { width: 64px; height: 64px; font-size: 32px; cursor: pointer; border-width: 3px; }
+  .thoughtbtn { min-height: 34px; max-width: 100%; padding: 0 14px; border-radius: 999px; font-size: 13.5px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    color: var(--dim); background: var(--hover) !important; border: 1px dashed var(--line) !important; box-shadow: none !important; display: block; }
+  .thoughtbtn.has { color: var(--text); border-style: solid !important; }
+  .gthought { display: block; font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gthought.big { white-space: normal; font-size: 15px; padding: 10px 14px; border-radius: 18px; background: var(--hover); margin: 6px 0; }
+  .gthought small { color: var(--dim); }
+  .statusstrip { margin: 0 0 12px; padding: 10px 12px 12px; border-radius: 26px; background: var(--glass); border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .statusstrip .stitle { display: flex; align-items: baseline; gap: 8px; margin: 0 2px 8px; }
+  .statusstrip .stitle small { color: var(--dim); font-size: 11.5px; }
+  .srow { display: flex; gap: 12px; overflow-x: auto; padding: 2px; scrollbar-width: none; }
+  .sitem { flex: none; width: 66px; min-height: 0; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; background: transparent !important;
+    border: 0 !important; box-shadow: none !important; }
+  .sitem small { font-size: 11.5px; max-width: 66px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+  .sring { position: relative; width: 60px; height: 60px; border-radius: 50%; padding: 3px; display: grid; place-items: center;
+    background: conic-gradient(var(--accent), var(--accent-2), #f472b6, var(--accent)); }
+  .sring .gav { width: 54px; height: 54px; border: 3px solid var(--bg); box-shadow: none; }
+  .sring.seen { background: var(--line); }
+  .sring.instant { background: conic-gradient(#f59e0b, #ef4444, #ec4899, #f59e0b); color: #fff; }
+  .sring.instant > svg.i { width: 26px; height: 26px; }
+  .splus { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: var(--on-accent);
+    background: linear-gradient(135deg, var(--accent), var(--accent-2)); border: 2px solid var(--bg); }
+  .splus svg.i { width: 13px; height: 13px; }
+  .sadd { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .sadd button { flex-direction: column; min-height: 74px; border-radius: 20px !important; gap: 6px; font-size: 12.5px; }
+  .sadd button b { font-size: 20px; }
+  .sitems { display: flex; flex-wrap: wrap; gap: 8px; }
+  .sthumb { position: relative; width: 74px; height: 98px; border-radius: 14px; overflow: hidden; background: var(--hover); }
+  .sthumb > img, .sthumb > video { width: 100%; height: 100%; object-fit: cover; }
+  .sthumb .swords, .sthumb .smusic { width: 100%; height: 100%; display: grid; place-items: center; padding: 6px; font-size: 11px; color: #fff; text-align: center; overflow: hidden; }
+  .sthumb .smusic { font-size: 26px; display: flex; flex-direction: column; color: var(--text); }
+  .sthumb .smusic small { font-size: 10px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sthumb button { position: absolute; top: 4px; right: 4px; width: 24px !important; height: 24px !important; min-width: 24px !important; min-height: 24px !important; padding: 0 !important; border-radius: 50%; }
+  .sthumb button svg.i { width: 13px; height: 13px; }
+  textarea.swordsin { color: #fff; font-size: 18px; font-weight: 650; text-align: center; border-radius: 18px; padding: 14px; }
+  #story { position: fixed; inset: 0; z-index: 40; background: #000; color: #fff; display: flex; flex-direction: column; user-select: none; -webkit-user-select: none; touch-action: none; animation: fade 0.15s; }
+  #story .sstage { position: absolute; inset: 0; display: grid; place-items: center; }
+  #story .sstage img, #story .sstage video { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #story .sbars { position: relative; z-index: 2; display: flex; gap: 4px; padding: calc(10px + env(safe-area-inset-top)) 10px 0; }
+  #story .sbars i { flex: 1; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.35); overflow: hidden; }
+  #story .sbars i b { display: block; height: 100%; width: 0; background: #fff; }
+  #story .sbars i.done b { width: 100%; }
+  #story .shead { position: relative; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 10px 10px 0 12px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); }
+  #story .shead .text { flex: 1; min-width: 0; }
+  #story .shead small { display: block; opacity: 0.8; font-size: 12px; }
+  #story .shead button { color: #fff; background: rgba(0, 0, 0, 0.35) !important; border: 0 !important; }
+  #story .swordsbig { width: 100%; height: 100%; display: grid; place-items: center; padding: 32px; font-size: clamp(22px, 6vw, 34px); font-weight: 700; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #story .smusicbig { display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 30px; text-align: center; }
+  #story .smusicbig b { font-size: 20px; }
+  #story .eq { display: flex; align-items: flex-end; gap: 6px; height: 90px; }
+  #story .eq i { width: 12px; border-radius: 6px; background: linear-gradient(var(--accent), var(--accent-2)); animation: eq 0.9s ease-in-out infinite alternate; }
+  #story .eq i:nth-child(2n) { animation-duration: 0.7s; }
+  #story .eq i:nth-child(3n) { animation-duration: 1.15s; }
+  @keyframes eq { from { height: 14px; } to { height: 90px; } }
+  #story .sload { opacity: 0.8; }
+  #story .scaption { position: absolute; left: 16px; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 2; text-align: center; font-size: 16px;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8); }
+  /* ---- the chats home: a header, the page, the tab bar (the rail of group circles is gone) ---- */
+  #grail { display: none !important; }
+  .ghead { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; margin: 0 -10px 8px; padding: 8px 10px; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+  .ghead h2 { flex: 1; margin: 0; font-size: 22px; }
+  .ghead .round { width: 42px; height: 42px; min-width: 42px; }
+  .ghead span.round { visibility: hidden; }
+  .gpage { padding-bottom: 14px; }
+  #grtabs { display: flex; justify-content: space-around; gap: 6px; margin: 0 10px calc(8px + env(safe-area-inset-bottom)); padding: 5px; border-radius: 26px; background: var(--glass);
+    border: 1px solid var(--line); box-shadow: var(--shadow); backdrop-filter: blur(22px) saturate(1.5); -webkit-backdrop-filter: blur(22px) saturate(1.5); }
+  #grtabs[hidden] { display: none; }
+  #grtabs button { flex: 1; min-height: 52px; padding: 4px 0; border-radius: 21px; flex-direction: column; gap: 2px; background: transparent !important; border: 0 !important; box-shadow: none !important; color: var(--dim); }
+  #grtabs button.sel { color: var(--text); background: var(--hover) !important; }
+  #grtabs button.sel svg.i { color: var(--accent); }
+  #grtabs small { font-size: 11.5px; font-weight: 650; }
+  #grtabs .ticon { position: relative; display: grid; place-items: center; }
+  #grtabs .ticon i { position: absolute; top: -6px; right: -12px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-style: normal; line-height: 18px; color: #fff; background: #ef4444; }
+  #grtabs .ticon i.dot { min-width: 10px; width: 10px; height: 10px; padding: 0; top: -3px; right: -6px; background: var(--accent); }
+  #groups:not(.chatting) #grdock { display: none; }
+  .gfilter { margin-bottom: 10px; }
+  .gchats { display: flex; flex-direction: column; gap: 2px; }
+  .gchat { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 70px; padding: 8px 10px; border-radius: 20px; text-align: left; background: transparent !important;
+    border: 0 !important; box-shadow: none !important; }
+  .gchat:hover, .gchat:active { background: var(--hover) !important; }
+  .gchat .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .gchat .top, .gchat .bottom { display: flex; align-items: center; gap: 8px; }
+  .gchat .top b { flex: 1; min-width: 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gchat .top small { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+  .gchat .bottom small { flex: 1; min-width: 0; color: var(--dim); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gchat.unread .top b, .gchat.unread .bottom small { color: var(--text); }
+  .gchat.unread .top small { color: var(--accent); font-weight: 700; }
+  .gchat .count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 11.5px; font-style: normal; font-weight: 700; line-height: 20px; text-align: center;
+    color: var(--on-accent); background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  .gchatface { position: relative; flex: none; }
+  .gchatface .gav { width: 52px; height: 52px; font-size: 24px; }
+  .gchatface i.on { position: absolute; right: 1px; bottom: 1px; width: 13px; height: 13px; border-radius: 50%; background: #22c55e; border: 2px solid var(--bg); }
+  .gav.ginit { font-size: 18px !important; font-weight: 750; color: var(--on-accent); background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; }
+  .gempty { text-align: center; padding: 30px 16px; }
+  .gempty .big { font-size: 46px; }
+  .gempty p { color: var(--dim); }
+  .gcardbig { margin: 0 0 12px; padding: 14px; border-radius: 26px; background: var(--glass); border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .gcardhead { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+  .gcardhead small, p.dim { color: var(--dim); font-size: 13px; }
+  .thoughtview { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 20px; background: var(--hover); margin-bottom: 10px; }
+  .thoughtview .mood { font-size: 30px; line-height: 1; }
+  .thoughtview p { margin: 0 0 4px; font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .thoughtview small { color: var(--dim); }
+  .moods { display: flex; flex-wrap: wrap; gap: 6px; }
+  .moods button { width: 44px; height: 44px; min-width: 44px; padding: 0; border-radius: 50%; font-size: 22px; }
+  .moods button.sel { box-shadow: 0 0 0 2px var(--accent) !important; background: var(--hover) !important; }
+  .twrap { position: relative; }
+  .thoughtform textarea { display: block; box-sizing: border-box; color: var(--text); background: var(--hover); border: 1px solid var(--line); font-family: inherit; outline: 0; resize: none; }
+  .thoughtform textarea:focus { border-color: var(--accent); }
+  /* (the drop-down under its words, as wide as the card) */
+  .thoughtform .row { flex-wrap: wrap; border: 0; padding: 4px 0; }
+  .thoughtform .row .text { flex: 1 1 100%; }
+  .thoughtform .row .selectbtn { flex: 1 1 100%; max-width: none; }
+  .twrap textarea { width: 100%; min-height: 110px; font-size: 17px; line-height: 1.4; padding: 14px 14px 26px; border-radius: 20px; }
+  .twrap .count { position: absolute; right: 14px; bottom: 8px; color: var(--dim); font-size: 11.5px; }
+  .thoughtpreview { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 20px; background: var(--hover); }
+  .thoughtpreview .text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .thoughtpreview small { color: var(--dim); font-size: 11.5px; }
+  .sring.small { width: 54px; height: 54px; flex: none; }
+  .sring.small .gav { width: 48px; height: 48px; }
+  #statuslist h4 { margin: 14px 6px 6px; color: var(--dim); font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+  /* reactions under a message; the double-tap bar; the pinned message at the top */
+  .breact { display: flex; flex-wrap: wrap; gap: 4px; margin: -6px 8px 0; position: relative; z-index: 1; }
+  .breact button { min-height: 26px; padding: 0 8px; border-radius: 999px; font-size: 14px; gap: 3px; background: var(--glass-strong) !important; border: 1px solid var(--line) !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important; }
+  .breact button.mine { border-color: var(--accent) !important; }
+  .breact small { font-size: 11.5px; color: var(--dim); }
+  #reactbar { position: fixed; z-index: 45; display: flex; align-items: center; gap: 1px; padding: 4px; border-radius: 999px; animation: pop 0.14s ease-out; max-width: calc(100vw - 16px);
+    background: var(--glass-strong) !important; backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); box-shadow: var(--shadow); }
+  #reactbar button { width: 38px; height: 38px; min-width: 38px; min-height: 38px; padding: 0; border-radius: 50%; font-size: 22px; background: transparent !important; border: 0 !important;
+    box-shadow: none !important; transition: transform 0.1s; }
+  #reactbar button:active { transform: scale(1.3); }
+  #reactbar button.sel { background: var(--hover) !important; }
+  #reactbar button.more { font-size: 16px; }
+  #reactbar button.pin { font-size: 19px; border-left: 1px solid var(--line) !important; border-radius: 0 50% 50% 0; }
+  .emojisheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; max-height: 60vh; overflow-y: auto; }
+  .emojisheet button { height: 44px; min-height: 44px; padding: 0; font-size: 26px; background: transparent !important; border: 0 !important; box-shadow: none !important; }
+  #grpinned { display: flex; align-items: center; gap: 10px; margin: 0 10px 6px; padding: 6px 6px 6px 14px; border-radius: 20px; background: var(--glass); border: 1px solid var(--line);
+    box-shadow: var(--shadow); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+  #grpinned .text { flex: 1; min-width: 0; cursor: pointer; }
+  #grpinned b { display: block; font-size: 12px; color: var(--accent); }
+  #grpinned span { display: block; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #grpinned button { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; border-radius: 50%; background: transparent !important; border: 0 !important; box-shadow: none !important; }
+  #story .sviews { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 2; min-height: 38px; border-radius: 999px;
+    color: #fff; background: rgba(0, 0, 0, 0.45) !important; border: 0 !important; gap: 6px; }
   .faces img { width: 100%; height: 100%; object-fit: cover; }
   /* the people of a group: a panel from the right */
   #grpanel { position: absolute; right: 0; top: 0; bottom: 0; width: min(330px, 86vw); z-index: 2; overflow-y: auto; padding: calc(12px + env(safe-area-inset-top)) 12px 20px;
@@ -1094,6 +1308,8 @@
   <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
   <symbol id="i-album" viewBox="0 0 24 24"><rect x="3" y="6" width="14" height="14" rx="3"/><path d="M7 3h11a3 3 0 0 1 3 3v11"/><path d="m3 16 4-4 4 4 2-2 4 4"/><circle cx="12.5" cy="10" r="1.5"/></symbol>
   <symbol id="i-crt" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="3"/><path d="M8 21h8M12 17v4M7 9h.01M10 9h4"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.6 3.4M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-signal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></symbol>
 </svg>
@@ -1120,6 +1336,7 @@
     </div>
     <div id="navleft"></div>
     <button id="otherway" hidden></button>
+    <div id="simbar" hidden></div>
   </div>
   <ul id="results" class="glass" hidden></ul>
 </div>
@@ -1247,6 +1464,7 @@
   </nav>
   <section id="grmain">
     <header id="grhead" hidden>
+      <button id="grback" type="button" aria-label="Back to the groups"><svg class="i"><use href="#i-back"/></svg></button>
       <span class="grhash"><svg class="i"><use href="#i-hash"/></svg></span>
       <div class="grtitle"><b id="grname"></b><small id="grsub"></small></div>
       <button id="grcall" type="button" aria-label="Audio call"><svg class="i"><use href="#i-phone"/></svg></button>
@@ -1279,7 +1497,7 @@
           <textarea id="grtext" rows="1" placeholder="Message" aria-label="Message"></textarea>
           <button type="button" id="gremojibtn" aria-label="Emoji"><svg class="i"><use href="#i-smile"/></svg></button>
           <button type="button" id="grcam" aria-label="Camera: a photo or a video"><svg class="i"><use href="#i-camera"/></svg></button>
-          <button type="submit" id="grsend" aria-label="Hold to record a voice note"><svg class="i"><use href="#i-mic"/></svg></button>
+          <button type="submit" id="grsend" aria-label="Swipe up to record a voice note"><svg class="i"><use href="#i-mic"/></svg></button>
         </div>
       </form>
       <div id="grrec" hidden>

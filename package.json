@@ -6,7 +6,7 @@
   "scripts": {
     "lint": "eslint src tools scripts main.js app/src app/sw.js",
     "app:build": "node scripts/build-app.js",
-    "app:serve": "node scripts/build-app.js && node scripts/serve-app.js",
+    "app:serve": "node scripts/serve-app.js",
     "app:site": "node scripts/build-app.js --site",
     "start": "node main",
     "test": "jest"

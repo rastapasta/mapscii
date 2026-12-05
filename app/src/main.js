@@ -30,6 +30,7 @@ const AppFiles = require('./AppFiles');
 const GroupLink = require('./GroupLink');
 const Calls = require('./Calls');
 const DialCodes = require('./DialCodes');
+const EmojiCatalog = require('./EmojiCatalog');
 const AppArchives = require('./AppArchives');
 const Exif = require('./Exif');
 const FieldNotes = require('../../src/FieldNotes');
@@ -71,7 +72,8 @@ const NAME_LANGUAGES = [['en', 'English'], ['local', 'As written there'], ['fr',
 // the first start: the whole earth, as wide as the screen (then the person zooms to where they are, or searches)
 const EARTH_ZOOM = Math.max(MIN_ZOOM, Math.min(2, Math.log2(Math.max(320, window.innerWidth || 390) / WORLD_CSS)));
 const DEFAULTS = {lat: 20, lon: 10, zoom: EARTH_ZOOM, view: 'map', look: 'terminal', heading: 0, photo: false, mode: 'car', voice: true,
-  prefer: 'fastest', language: 'en', theme: 'dark', saver: false, side: false, labels: 'balanced', voiceName: '', names: 'en', sharing: false};
+  prefer: 'fastest', language: 'en', theme: 'dark', saver: false, side: false, labels: 'balanced', voiceName: '', names: 'en', sharing: false,
+  marker: 'pin'};
 const state = checked(Object.assign({}, DEFAULTS, loadState(), fromAddress()));
 config.language = state.names;
 
@@ -99,6 +101,7 @@ function checked(s) {
   if (typeof s.voiceName === 'string') out.voiceName = s.voiceName.slice(0, 200);
   if (typeof s.photo === 'boolean') out.photo = s.photo;
   if (typeof s.voice === 'boolean') out.voice = s.voice;
+  if (['pin', 'chat', 'dot'].includes(s.marker)) out.marker = s.marker;
   return out;
 }
 
@@ -315,13 +318,56 @@ function drawOverlay() {
     ctx.closePath();
     ctx.fill();
   }
-  ctx.fillStyle = '#4285f4';
+  drawMe(ctx, x, y, state.marker);
+}
+
+// Your position: a red location pin, a red chat pin (a speech bubble pointing at the spot) or a blue dot; the
+// pins stand on the spot, with a small dot under them
+function drawMe(ctx, x, y, kind) {
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 3;
+  if (kind === 'dot') {
+    ctx.fillStyle = '#4285f4';
+    ctx.beginPath();
+    ctx.arc(x, y, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    return;
+  }
+  ctx.fillStyle = '#4285f4';
   ctx.beginPath();
-  ctx.arc(x, y, 8, 0, Math.PI * 2);
+  ctx.arc(x, y, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 2.5;
+  ctx.fillStyle = '#e53935';
+  ctx.beginPath();
+  if (kind === 'chat') {
+    // a rounded box with a tail down to the spot
+    const w = 30, h = 24, top = y - 40, left = x - w / 2, r = 7;
+    ctx.moveTo(left + r, top);
+    ctx.arcTo(left + w, top, left + w, top + h, r);
+    ctx.arcTo(left + w, top + h, left, top + h, r);
+    ctx.lineTo(x + 5, top + h);
+    ctx.lineTo(x, y - 4);
+    ctx.lineTo(x - 5, top + h);
+    ctx.arcTo(left, top + h, left, top, r);
+    ctx.arcTo(left, top, left + w, top, r);
+  } else {
+    ctx.arc(x, y - 30, 13, Math.PI * 0.8, Math.PI * 2.2);
+    ctx.lineTo(x, y - 4);
+  }
+  ctx.closePath();
   ctx.fill();
   ctx.stroke();
+  // a person in white: a head and shoulders
+  const cy = kind === 'chat' ? y - 28 : y - 30;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(x, cy - 3.5, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, cy + 6, 6, Math.PI, 0);
+  ctx.fill();
 }
 
 // Draws the terminal look: MapSCII's cells, and the view's picture under them
@@ -452,6 +498,7 @@ function updateBar() {
   $('turn').hidden = state.view !== '3d';
   $('photo').classList.toggle('on', state.photo);
   $('locate').classList.toggle('on', follow);
+  updateSimButtons();
   $('trackbtn').classList.toggle('recording', track.recording);
   updateArchiveDot();
   updateOffline();
@@ -651,6 +698,9 @@ function showNameAt(at) {
       startPin = placeAt(at);
       startRoute();
       requestDraw();
+    } else if (what === 'me') {
+      const p = placeAt(at);
+      setManualPosition(p.lat, p.lon);
     } else {
       askPin(placeAt(at), at);
     }
@@ -746,30 +796,46 @@ function locationHelp() {
     el('div', {class: 'kv'}, el('b', {}, '3. Try again'), el('div', {}, 'Come back and tap ◎.')),
     el('div', {class: 'buttons'}, el('button', {class: 'primary', onclick: () => {
       $('info').hidden = true;
-      $('locate').onclick();
+      locateMe();
     }}, icon('locate'), 'Try again')));
 }
 
 // asked for the first time ◎ is pressed
 let watching = false;
-// (the card saying there is no position: once)
+// (the card saying there is no position: once per press of ◎)
 let noPositionShown = false;
+// where the map was before ◎ took it to your position (◎ again goes back there), and whether a press is waiting
+// for the first position to go to it
+let beforeLocate = null;
+let goWhenFound = false;
+let positionTimer = null;
+const LOCATE_ZOOM = 18;
 
 // No position after a while: no GPS here (a computer, an emulator such as Waydroid), or location is off. The middle
 // of the map can stand in for it (to try routes, sharing and archives)
 function noPosition() {
   $('toast').hidden = true;
+  noPositionShown = true;
+  // (browsers give positions only to https pages, and to localhost)
+  const insecure = window.isSecureContext === false;
   openInfo('No position yet',
-    el('p', {}, 'This device hasn\'t given a position. It may have no GPS (a computer, or Android in Waydroid), or location may be off.'),
+    el('p', {}, insecure ? `The browser gives positions only to secure (https) addresses, and this one (${location.host}) isn't. Open Dotpath at its https address, or at localhost.` :
+      'This device hasn\'t given a position. It may have no GPS (a computer, or Android in Waydroid), or location may be off.'),
     el('div', {class: 'kv'}, el('b', {}, 'On a phone'), el('div', {}, 'Turn Location on in the quick settings, go outside or near a window, and tap ◎ again.')),
-    el('div', {class: 'kv'}, el('b', {}, 'Without GPS'), el('div', {}, 'Move the map to where you are, then use its middle as your position.')),
+    el('div', {class: 'kv'}, el('b', {}, 'Without GPS'), el('div', {}, 'Tap the map where you are (move and zoom it first if you need), or use its middle.')),
     el('div', {class: 'buttons'},
       el('button', {class: 'primary', onclick: () => {
+        $('info').hidden = true;
+        picking = 'me';
+        say('Tap the map where you are', 8000);
+      }}, icon('pin'), 'Tap where you are'),
+      el('button', {onclick: () => {
         $('info').hidden = true;
         setManualPosition(state.lat, state.lon);
       }}, icon('locate'), 'Use the middle of the map'),
       el('button', {onclick: () => {
         $('info').hidden = true;
+        goWhenFound = false;
         noPositionShown = false;
       }}, 'Keep waiting')));
 }
@@ -777,31 +843,94 @@ function noPosition() {
 // A position set by hand (no GPS): kept until a real one comes
 function setManualPosition(lat, lon) {
   me = {lat, lon, accuracy: 0, manual: true};
+  clearTimeout(positionTimer);
+  goWhenFound = false;
   follow = true;
+  state.zoom = Math.max(state.zoom, 16);
   say('Your position is set to the middle of the map (no GPS): it is used for routes, sharing and archives until a real one comes', 7000);
   if (nav && !startPin) {
     nav.update(me);
     updateNav();
   }
   if (dest) updateDest();
+  if (routeWhenFound && dest) startRoute();
   groupWhere();
   requestDraw();
 }
-// Follows the phone's position, asking for it the first time
-$('locate').onclick = () => {
+
+// Takes the map to your position (close, at zoom 18) and follows it; the first time, asks the phone for it. Where
+// the map was is kept, for ◎ pressed again
+function locateMe() {
   if (!('geolocation' in navigator)) return say('This browser gives no position');
-  follow = true;
+  if (window.isSecureContext === false && !me) return noPosition();
+  if (!follow) beforeLocate = {lat: state.lat, lon: state.lon, zoom: state.zoom};
   if (me) {
+    follow = true;
     state.lat = me.lat;
     state.lon = me.lon;
-    state.zoom = Math.max(state.zoom, 15);
+    state.zoom = LOCATE_ZOOM;
     requestDraw();
   } else {
-    say('Finding your position…', 10000);
+    goWhenFound = true;
+    say('Finding your position…', 12000);
+    // (the phone may never answer: no GPS, or a permission question that never shows; then say so)
+    clearTimeout(positionTimer);
+    noPositionShown = false;
+    positionTimer = setTimeout(() => {
+      if (!me && !noPositionShown) noPosition();
+    }, 12000);
+    // location blocked for this site: how to allow it, at once
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({name: 'geolocation'}).then((p) => {
+        if (p.state === 'denied' && !me) {
+          clearTimeout(positionTimer);
+          goWhenFound = false;
+          watching = false;
+          locationHelp();
+        }
+      }, () => null);
+    }
   }
+  watchPosition();
+}
+
+// ◎: to your position (it turns blue), and pressed again back to where the map was
+$('locate').onclick = () => {
+  if (follow && me) {
+    follow = false;
+    if (beforeLocate) Object.assign(state, beforeLocate);
+    beforeLocate = null;
+    requestDraw();
+    return;
+  }
+  locateMe();
+};
+
+// Watches the phone's position (once started, it goes on)
+function watchPosition() {
   if (watching) return;
   watching = true;
-  navigator.geolocation.watchPosition((pos) => {
+  navigator.geolocation.watchPosition((pos) => gotPosition(pos), (error) => {
+    // only a refused permission stops watching; a lost signal keeps the last position
+    if (error.code === 1) {
+      watching = false;
+      follow = false;
+      goWhenFound = false;
+      clearTimeout(positionTimer);
+      locationHelp();
+    } else if (me) {
+      if (!me.manual) say('GPS signal lost: showing the last position', 5000);
+    } else if (!noPositionShown) {
+      clearTimeout(positionTimer);
+      noPosition();
+    }
+  }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 20000});
+}
+
+// A position: from the GPS, or from a simulated trip (then the GPS waits)
+function gotPosition(pos) {
+  if (simulation && !pos.simulated) return;
+  {
     const first = !me;
     const before = me;
     me = {lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy,
@@ -811,12 +940,20 @@ $('locate').onclick = () => {
     else if (before && distanceKm(before, me) >= 0.008) me.heading = utils.bearing(before, me);
     else if (before) me.heading = before.heading;
     track.add({lat: me.lat, lon: me.lon, altitude: pos.coords.altitude === null ? undefined : pos.coords.altitude, time: new Date(pos.timestamp || Date.now()).toISOString()});
+    if (goWhenFound) {
+      goWhenFound = false;
+      follow = true;
+      state.zoom = LOCATE_ZOOM;
+    }
     if (follow) {
       state.lat = me.lat;
       state.lon = me.lon;
-      if (first) state.zoom = Math.max(state.zoom, 15);
     }
-    if (first) say(`Found you (within ${Math.round(me.accuracy)} m)`);
+    if (first) {
+      clearTimeout(positionTimer);
+      if (noPositionShown && !$('info').hidden) $('info').hidden = true;
+      say(`Found you (within ${Math.round(me.accuracy)} m)`);
+    }
     // the places a suggested way goes through, once passed
     if (routeVia.length) routeVia = routeVia.filter((p) => distanceKm(p, me) > 0.08);
     groupWhere();
@@ -830,21 +967,72 @@ $('locate').onclick = () => {
       updateNav();
     }
     if (dest) updateDest();
+    if (first && routeWhenFound && dest) startRoute();
     requestDraw();
-  }, (error) => {
-    // only a refused permission stops watching; a lost signal keeps the last position
-    if (error.code === 1) {
-      watching = false;
-      follow = false;
-      locationHelp();
-    } else if (me) {
-      if (!me.manual) say('GPS signal lost: showing the last position', 5000);
-    } else if (!noPositionShown) {
-      noPositionShown = true;
-      noPosition();
+  }
+}
+
+// ---- a trip that drives itself: navigation, live location, rerouting and suggested ways tried without moving
+// (no GPS here, e.g. Waydroid). Along the route, five times the real speed; "Wrong turn" leaves it to see the new
+// route come ----
+let simulation = null;
+const SIMULATED_KMH = {car: 40, moto: 35, bike: 16, foot: 5};
+function simulateTrip() {
+  if (simulation) return stopSimulation();
+  if (!nav || !nav.route) return say('Route somewhere and press Start first');
+  simulation = {offset: null, timer: setInterval(simulationStep, 1000)};
+  if (!me) me = Object.assign({}, nav.route.points[0], {accuracy: 5, manual: true});
+  follow = true;
+  say('Driving the route by itself, five times faster: your group sees you move', 5000);
+  updateNav();
+  updateSimButtons();
+}
+function stopSimulation(words = 'Stopped driving') {
+  if (!simulation) return;
+  clearInterval(simulation.timer);
+  simulation = null;
+  if (me) me.manual = true;
+  if (words) say(words);
+  updateNav();
+  updateSimButtons();
+}
+function simulationStep() {
+  if (!nav || !nav.route) return stopSimulation();
+  if (nav.state && nav.state.status === 'arrived') return stopSimulation('Arrived: the simulated trip ended');
+  let step = (SIMULATED_KMH[nav.mode] || 40) * 5 / 3600;
+  let at = me;
+  // off the route on purpose: straight on from there, until the new route comes
+  if (simulation.offset) {
+    simulation.offset--;
+    const a = (simulation.heading || 0) * Math.PI / 180;
+    const next = {lat: at.lat + Math.cos(a) * step / 111.32, lon: at.lon + Math.sin(a) * step / (111.32 * Math.cos(at.lat * Math.PI / 180))};
+    return feed(next, at);
+  }
+  const ahead = nav.remaining();
+  for (let i = 1; i < ahead.length; i++) {
+    const d = distanceKm(at, ahead[i]);
+    if (d >= step) {
+      const f = step / d;
+      return feed({lat: at.lat + (ahead[i].lat - at.lat) * f, lon: at.lon + (ahead[i].lon - at.lon) * f}, me);
     }
-  }, {enableHighAccuracy: true, maximumAge: 5000, timeout: 20000});
-};
+    step -= d;
+    at = ahead[i];
+  }
+  feed(at, me);
+}
+function feed(next, before) {
+  const heading = before ? utils.bearing(before, next) : 0;
+  if (simulation) simulation.heading = heading;
+  gotPosition({simulated: true, timestamp: Date.now(), coords: {latitude: next.lat, longitude: next.lon, accuracy: 5, altitude: null,
+    speed: (SIMULATED_KMH[nav ? nav.mode : 'car'] || 40) / 3.6, heading}});
+}
+// Leaves the route at an angle, for a few seconds: the navigation finds the way again
+function wrongTurn() {
+  if (!simulation) return;
+  simulation.heading = ((simulation.heading || 0) + 90) % 360;
+  simulation.offset = 4;
+  say('A wrong turn: watch the route come again');
+}
 
 const KINDS = {saved: 'saved', recent: 'recent', note: 'your note', country: 'country', state: 'region', city: 'city', town: 'town', village: 'village', water: 'water', airport: 'airport', station: 'station', place: 'place', sight: 'place', street: 'street'};
 // Lists the search results for the query
@@ -1263,9 +1451,13 @@ function startRoute() {
   if (!dest) return;
   // no position and no start pinned, and the map's middle is the destination itself: there is nowhere to come from
   if (!me && !startPin && distanceKm({lat: state.lat, lon: state.lon}, dest) < 0.05) {
-    say('Where from? Press ◎ to start from your position, or move the map, press and hold the start, and choose "Start here".', 9000);
+    // from your position: found first, then the route comes by itself
+    routeWhenFound = true;
+    locateMe();
+    say('Finding your position to start from it… (or tap "Pick on map" to choose the start)', 9000);
     return;
   }
+  routeWhenFound = false;
   // some phones only allow speech that starts from a tap: say something silent now
   if (state.voice && 'speechSynthesis' in window) {
     const unlock = new SpeechSynthesisUtterance(' ');
@@ -1301,12 +1493,14 @@ function startRoute() {
 
 // whether the route is being looked at before Start
 let previewing = false;
+// Route was pressed before the position was known: it is planned when the position comes
+let routeWhenFound = false;
 
 // Start: navigation along the way chosen (from your position: ◎ is asked for when it isn't known)
 function startNavigation() {
   previewing = false;
   if (me) follow = true;
-  else if (!startPin && !watching) $('locate').onclick();
+  else if (!startPin && !watching) locateMe();
   keepScreenOn(true);
   if (guidance) guidance.said.clear();
   guide();
@@ -1315,8 +1509,23 @@ function startNavigation() {
   requestDraw();
 }
 
+// the buttons to drive a route by itself: on a trip under way, without GPS (a position set by hand), or while it drives
+function updateSimButtons() {
+  const box = $('simbar');
+  const show = !!(nav && nav.route && !previewing && !startPin && (simulation || !me || me.manual));
+  box.hidden = !show;
+  if (!show) return;
+  const key = simulation ? 'on' : 'off';
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.textContent = '';
+  box.append(el('button', {type: 'button', onclick: simulateTrip}, simulation ? '■ Stop driving' : '▶ Drive it (test, no GPS)'),
+    simulation ? el('button', {type: 'button', onclick: wrongTurn}, '↪ Wrong turn') : null);
+}
+
 // Ends the route and navigation
 function stopRoute() {
+  stopSimulation('');
   startPin = null;
   routeVia = [];
   previewing = false;
@@ -1767,6 +1976,8 @@ function renderPanel() {
     renderSettings(box);
     return;
   }
+  // the theme, routes, voice and the rest first: where people look for them (also under ☰)
+  renderSettings(section('prefs', 'sliders', 'Preferences'));
   guideSection(section('guide', 'info', 'How to use Dotpath'));
   offlineSection(section('offline', 'dl', 'Offline maps'));
   renderShare(section('share', 'share', 'Share and SOS'));
@@ -1774,6 +1985,7 @@ function renderPanel() {
   filesSection(section('files', 'folder', 'Files'));
   const about = section('about', 'info', 'About');
   about.append(el('p', {style: 'color:var(--text);font-weight:650;font-size:15px'}, ABOUT_DOTPATH),
+    el('p', {}, `This version was built on ${self.DOTPATH_BUILD || 'an unknown date'}.`),
     el('p', {}, 'It reuses open-source code from MapSCII, the terminal map by Michael Straßburger and its contributors (MIT licence).'),
     el('p', {}, 'Map data © OpenStreetMap contributors; tiles by OpenMapTiles and OpenFreeMap; imagery by Esri, Maxar, Earthstar Geographics; terrain from the Mapzen terrain tiles on AWS; satellites from CelesTrak, earthquakes from the USGS, weather by Open-Meteo.com. ',
       el('a', {href: 'dist/LICENSES.txt', target: '_blank'}, 'Licences')));
@@ -1987,7 +2199,7 @@ function trackCard() {
       if (track.recording) track.stop();
       else {
         track.start();
-        if (!watching) $('locate').onclick();
+        watchPosition();
       }
       updateBar();
       trackCard();
@@ -2174,6 +2386,11 @@ function renderSettings(body) {
   };
   const row = (label, control, about) => el('div', {class: 'row'}, el('div', {class: 'text'}, label, about ? el('small', {}, about) : null), control);
   body.append(row('Theme', themeChoice()));
+  body.append(row('Your position', segment([['pin', 'Pin', 'pin'], ['chat', 'Chat pin', 'chat'], ['dot', 'Dot', 'locate']], state.marker, (value) => {
+    state.marker = value;
+    saveState();
+    requestDraw();
+  }), 'How you show on the map when ◎ finds you'));
   body.append(row('Routes', segment([['fastest', 'Fastest'], ['shortest', 'Shortest']], state.prefer, (value) => {
     state.prefer = value;
     saveState();
@@ -2536,7 +2753,8 @@ $('composer').addEventListener('click', (e) => {
 for (const box of ['composebar', 'marklist', 'emojis', 'grbar', 'grattach', 'gremojis', 'grmention']) {
   $(box).addEventListener('pointerdown', (e) => {
     const button = e.target.closest('button');
-    if (button && button.id !== 'grsend' && document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName)) e.preventDefault();
+    // (send too: else the first tap only closes the keyboard, the bar moves down, and it takes a second tap)
+    if (button && document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName)) e.preventDefault();
   });
 }
 $('notetext').addEventListener('input', composerReady);
@@ -2839,7 +3057,9 @@ function saveOpened() {
 // ---- groups: the people you travel with, where they are, a chat, calls and the ways they suggest ----
 
 // the server for new groups: the test server with ?local, else the one used last (an invitation carries its own)
-const GROUP_SERVER = local ? `${location.origin.replace(/^http/, 'ws')}/groups` : '';
+// the server for new groups: this site's own (where the app is served by a Dotpath server, as in tests), until
+// another is chosen; an invitation carries its own
+const GROUP_SERVER = /^https?:$/.test(location.protocol) ? `${location.origin.replace(/^http/, 'ws')}/groups` : '';
 // the pictures people can choose for themselves
 const FACES = '🙂 😎 🤠 🥳 🦁 🐯 🦊 🐼 🐸 🦉 🐝 🌻 🚕 🏍️ 🚲 🚶 🚚 ⭐ 🔥 ⚽'.split(' ');
 // the group shown in the chat (null: the start, to make or join one), and the one the message bar was last for
@@ -2900,6 +3120,12 @@ function face(member, cls = 'gav') {
   return box;
 }
 
+// "online", or when they were last active ("active 3 h ago")
+function lastActive(m) {
+  if (m.online) return 'online';
+  return m.lastActive ? `active ${ago(m.lastActive)}` : 'offline';
+}
+
 // A person of a group, by id
 function memberOf(entry, id) {
   return entry && entry.group ? entry.group.members.find((m) => m.id === id) || null : null;
@@ -2931,6 +3157,14 @@ function notify(title, body) {
 
 // What the server tells: the groups' people, messages, places, routes, calls and suggestions
 function groupEvent(kind, entry, ...details) {
+  if (kind === 'status') {
+    // (told once per group: the strip is fetched again a moment later, once)
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      if (!$('groups').hidden && !groupOpen) fillStatusStrip();
+    }, 300);
+    return;
+  }
   if (kind === 'update' || kind === 'receipt') {
     if (!$('groups').hidden && groupOpen === entry.id) refreshMessage(entry, details[0], kind === 'update');
     return;
@@ -2944,9 +3178,14 @@ function groupEvent(kind, entry, ...details) {
     } else if (msg.from !== (entry.group && entry.group.you) && msg.kind !== 'system') {
       const who = memberOf(entry, msg.from);
       const named = (msg.mentions || []).includes(entry.group.you);
-      notify(`${who ? who.name : 'Someone'} ${named ? 'mentioned you' : ''} in ${entry.name}`.replace('  ', ' '), gist(msg));
+      notify(entry.dm ? (who ? who.name : 'A message') : `${who ? who.name : 'Someone'} ${named ? 'mentioned you' : ''} in ${entry.name}`.replace('  ', ' '), gist(msg));
     }
     updateGroupBadge();
+    // (the chats list: its last message and count)
+    if (!$('groups').hidden && !groupOpen && groupLink.account) {
+      if (homeTab === 'chats') renderStart(null);
+      else renderTabs();
+    }
     return;
   }
   if (kind === 'where') {
@@ -3080,7 +3319,7 @@ function setSharing(on) {
   state.sharing = on;
   saveState();
   if (on) {
-    if (!watching) $('locate').onclick();
+    watchPosition();
     sentWhere = {at: 0, lat: null, lon: null};
     sentRoute = null;
     groupWhere();
@@ -3344,6 +3583,7 @@ function renderGroups() {
     return installed() ? renderAccount() : renderInstall();
   }
   $('gradd').hidden = false;
+  ensureServerInfo();
   const list = groupLink.list();
   if (groupOpen && !groupLink.get(groupOpen)) groupOpen = null;
   $('grlist').textContent = '';
@@ -3359,6 +3599,7 @@ function renderGroups() {
     $('grlist').append(button);
   }
   const entry = groupOpen ? groupLink.get(groupOpen) : null;
+  $('groups').classList.toggle('chatting', !!entry);
   $('grhead').hidden = !entry;
   $('grbar').hidden = !entry || !(entry.group && entry.group.inChat);
   closeDrawers();
@@ -3371,6 +3612,7 @@ function renderGroups() {
   }
   if (!entry) {
     $('grbanner').hidden = true;
+    if ($('grpinned')) $('grpinned').hidden = true;
     $('grpanel').hidden = true;
     renderStart();
     return;
@@ -3378,10 +3620,16 @@ function renderGroups() {
   const g = entry.group;
   entry.unread = 0;
   updateGroupBadge();
-  $('grname').textContent = entry.name;
+  renderTabs();
+  renderPinned(entry);
+  $('grname').textContent = chatName(entry);
   const people = g ? g.members.filter((m) => m.joined) : [];
   const sharing = people.filter((m) => m.position && m.id !== g.you).length;
-  $('grsub').textContent = !entry.connected ? 'Connecting… (what you write is sent when the line is back)' :
+  const other = chatPerson(entry);
+  const hash = document.querySelector('#grhead .grhash');
+  hash.textContent = '';
+  hash.append(other ? face(other) : icon('hash'));
+  $('grsub').textContent = !entry.connected ? 'Connecting… (what you write is sent when the line is back)' : other ? lastActive(other) :
     `${people.length} ${people.length === 1 ? 'person' : 'people'}${sharing ? ` · ${sharing} on the map` : ''}${state.sharing ? ' · you share where you are' : ''}`;
   const canCall = !!(g && g.inChat);
   $('grcall').hidden = !canCall;
@@ -3481,6 +3729,24 @@ function chatLookSheet() {
     el('p', {}, 'Only on this phone: each person chooses their own.'));
 }
 $('grlook').onclick = () => chatLookSheet();
+// back from a chat to the groups (on a phone the chat fills the screen)
+$('grback').onclick = () => {
+  groupOpen = null;
+  groupPanel = null;
+  homeTab = 'chats';
+  renderGroups();
+};
+// the keyboard: the chat fits in what is left above it, its header kept at the top (browsers that only shrink the
+// visible part would push the header off)
+if (window.visualViewport) {
+  const fit = () => {
+    const v = window.visualViewport;
+    $('groups').style.height = `${Math.round(v.height)}px`;
+    $('groups').style.top = `${Math.round(v.offsetTop)}px`;
+  };
+  window.visualViewport.addEventListener('resize', fit);
+  window.visualViewport.addEventListener('scroll', fit);
+}
 
 // A picture made smaller (its longest side at most `side` pixels), as a JPEG data: address
 function shrinkPicture(file, side, quality) {
@@ -3651,7 +3917,8 @@ function messageRow(entry, msg, cont) {
   const bubble = el('div', {class: `bub${msg.status === 'failed' ? ' failed' : ''}`});
   const name = el('b', {style: `color:${mine ? 'var(--text)' : who.colour}`}, mine ? 'You' : who.name);
   if (!mine) name.onclick = () => personInfo(entry, who);
-  bubble.append(el('div', {class: 'bhead'}, name, el('small', {}, `${clock(msg.at)}${msg.edited ? ' · edited' : ''}`), mine ? tickOf(entry, msg) : null));
+  // the name on top (You, or theirs, on each message); the time and the ticks under the message
+  bubble.append(el('div', {class: 'bhead'}, name));
   if (msg.to) {
     const to = memberOf(entry, msg.to);
     bubble.append(el('div', {class: 'bpriv'}, icon('lock'), mine ? `Privately to ${to ? to.name : 'someone'}` : 'Privately to you'));
@@ -3697,9 +3964,11 @@ function messageRow(entry, msg, cont) {
       bubble.append(text);
     }
   }
+  bubble.append(el('div', {class: 'bfoot'}, el('small', {}, `${clock(msg.at)}${msg.edited ? ' · edited' : ''}`), mine ? tickOf(entry, msg) : null));
+  const reactions = reactionChips(entry, msg);
   const avatar = face(who);
   avatar.onclick = () => personInfo(entry, who);
-  row.append(avatar, el('div', {style: 'display:flex;flex-direction:column;min-width:0;max-width:100%;' + (mine ? 'align-items:flex-end' : '')}, bubble,
+  row.append(avatar, el('div', {style: 'display:flex;flex-direction:column;min-width:0;max-width:100%;' + (mine ? 'align-items:flex-end' : '')}, bubble, reactions,
     msg.status === 'failed' ? el('div', {class: 'gfail', onclick: () => msg.retry && msg.retry()}, '! Not sent · Tap to retry') : null),
   el('span', {class: 'swipe'}, icon('reply')));
   if (msg.id && msg.kind !== 'deleted') gestures(row, entry, msg, mine);
@@ -3906,8 +4175,17 @@ function gestures(row, entry, msg, mine, menuOnly = false) {
       row.style.transition = '';
     }, 220);
   };
+  let lastTap = 0;
   row.addEventListener('pointerdown', (e) => {
     if (e.button > 0 || e.target.closest('button, a, video, audio, .vwave')) return;
+    // a double tap: like, love, any emoji, or pin
+    if (!menuOnly && Date.now() - lastTap < 320) {
+      lastTap = 0;
+      clearTimeout(timer);
+      start = null;
+      return reactBar(entry, msg, row);
+    }
+    lastTap = Date.now();
     start = {x: e.clientX, y: e.clientY};
     dx = 0;
     timer = setTimeout(() => {
@@ -3954,6 +4232,113 @@ function gestures(row, entry, msg, mine, menuOnly = false) {
 const UNSEND_HOURS = 60;
 
 // What can be done with a message: reply (to everyone, or privately), copy, edit, see who got it, delete
+// The quick reactions and Pin, over a message (double tap)
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+function reactBar(entry, msg, row) {
+  closeReactBar();
+  const g = entry.group;
+  if (!g || !g.inChat || !msg.id || msg.kind === 'deleted') return;
+  if (navigator.vibrate) navigator.vibrate(12);
+  const mineNow = (msg.reactions || {})[g.you];
+  const react = (emoji) => {
+    closeReactBar();
+    groupLink.send(entry.id, {t: 'react', id: msg.id, emoji});
+  };
+  const pinned = (g.pinned || []).includes(msg.id);
+  const bar = el('div', {id: 'reactbar', class: 'glass'},
+    ...QUICK_REACTIONS.map((emoji) => el('button', {type: 'button', class: emoji === mineNow ? 'sel' : '', 'aria-label': `React ${emoji}`, onclick: () => react(emoji)}, emoji)),
+    el('button', {type: 'button', class: 'more', 'aria-label': 'Another emoji', onclick: () => {
+      closeReactBar();
+      emojiChooser((emoji) => react(emoji));
+    }}, icon('plus')),
+    // (as on WhatsApp: an answer only its writer sees, the message quoted)
+    msg.from !== g.you && !msg.to && (memberOf(entry, msg.from) || {}).inChat ? el('button', {type: 'button', class: 'more', 'aria-label': 'Reply privately', onclick: () => {
+      closeReactBar();
+      startReply(entry, msg, msg.from);
+    }}, icon('lock')) : null,
+    !msg.to ? el('button', {type: 'button', class: 'pin', 'aria-label': pinned ? 'Unpin' : 'Pin', onclick: () => {
+      closeReactBar();
+      // (the pinned bar at the top shows it)
+      groupLink.send(entry.id, {t: 'pin', id: msg.id, on: !pinned});
+    }}, pinned ? '📍' : '📌') : null);
+  document.body.append(bar);
+  // over the message (under it when there is no room above), inside the screen
+  const box = row.querySelector('.bub').getBoundingClientRect();
+  const w = bar.offsetWidth;
+  bar.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, box.left + box.width / 2 - w / 2))}px`;
+  bar.style.top = `${box.top > 80 ? box.top - bar.offsetHeight - 8 : box.bottom + 8}px`;
+  setTimeout(() => document.addEventListener('pointerdown', outsideReactBar, true), 0);
+}
+function outsideReactBar(e) {
+  if (!e.target.closest('#reactbar')) closeReactBar();
+}
+function closeReactBar() {
+  const bar = document.getElementById('reactbar');
+  if (bar) bar.remove();
+  document.removeEventListener('pointerdown', outsideReactBar, true);
+}
+
+// Any emoji of the phone, in a sheet (for a reaction)
+function emojiChooser(done) {
+  const grid = el('div', {class: 'emojisheet'});
+  const recent = recentEmojis();
+  for (const emoji of [...recent, ...emojisOf('🔣').filter((e) => !recent.includes(e))]) {
+    grid.append(el('button', {type: 'button', onclick: () => {
+      $('info').hidden = true;
+      done(emoji);
+    }}, emoji));
+  }
+  openInfo('React with', grid);
+}
+
+// The reactions on a message, as chips (ours stands out): a tap says who, or takes ours away
+function reactionChips(entry, msg) {
+  const all = Object.entries(msg.reactions || {});
+  if (!all.length || msg.kind === 'deleted') return null;
+  const g = entry.group;
+  const by = new Map();
+  for (const [id, emoji] of all) by.set(emoji, [...(by.get(emoji) || []), id]);
+  return el('div', {class: 'breact'}, ...[...by.entries()].map(([emoji, ids]) => el('button', {type: 'button', class: ids.includes(g.you) ? 'mine' : '',
+    'aria-label': `${emoji} ${ids.length}`, onclick: () => {
+      const names = ids.map((id) => (id === g.you ? 'you' : (memberOf(entry, id) || {}).name || 'someone'));
+      // (ours: a tap takes it away)
+      if (ids.includes(g.you)) {
+        groupLink.send(entry.id, {t: 'react', id: msg.id, emoji});
+        return say(`Your ${emoji} is taken away${names.length > 1 ? ` · also ${names.filter((n) => n !== 'you').join(', ')}` : ''}`, 4000);
+      }
+      say(`${emoji} ${names.join(', ')}`, 5000);
+    }}, emoji, ids.length > 1 ? el('small', {}, String(ids.length)) : null)));
+}
+
+// The pinned messages, at the top of the chat: the newest shown, a tap goes to it (and then to the next)
+let pinnedAt = 0;
+function renderPinned(entry) {
+  let bar = $('grpinned');
+  if (!bar) {
+    bar = el('div', {id: 'grpinned'});
+    $('grbanner').after(bar);
+  }
+  const g = entry && entry.group;
+  const pins = g && g.inChat ? (g.pinned || []).map((id) => entry.messages.find((x) => x.id === id)).filter((x) => x && x.kind !== 'deleted') : [];
+  bar.hidden = !pins.length;
+  bar.textContent = '';
+  if (!pins.length) return;
+  const msg = pins[pinnedAt % pins.length];
+  const who = memberOf(entry, msg.from);
+  bar.append(el('span', {class: 'ppin'}, '📌'), el('div', {class: 'text', onclick: () => {
+    const target = $('grbody').querySelector(`[data-id="${msg.id}"]`);
+    if (target) {
+      target.scrollIntoView({block: 'center', behavior: 'smooth'});
+      target.classList.add('flash');
+      setTimeout(() => target.classList.remove('flash'), 1200);
+    }
+    pinnedAt++;
+    renderPinned(entry);
+  }}, el('b', {}, `${pins.length > 1 ? `Pinned ${(pinnedAt % pins.length) + 1} of ${pins.length}` : 'Pinned'} · ${who ? (who.id === g.you ? 'You' : who.name) : ''}`),
+  el('span', {}, msg.text || gist(msg))),
+  el('button', {type: 'button', 'aria-label': 'Unpin', onclick: () => groupLink.send(entry.id, {t: 'pin', id: msg.id, on: false})}, icon('close')));
+}
+
 function messageMenu(entry, msg, mine) {
   const g = entry.group;
   const who = memberOf(entry, msg.from);
@@ -3967,7 +4352,12 @@ function messageMenu(entry, msg, mine) {
   const rows = [];
   if (msg.kind !== 'deleted') {
     rows.push(action('reply', 'Reply', () => startReply(entry, msg)));
-    if (!mine && who && g.members.filter((m) => m.inChat && m.joined).length > 2) rows.push(action('lock', `Reply privately to ${who.name}`, () => startReply(entry, msg, who.id)));
+    if (g.inChat) rows.push(action('smile', 'React', () => emojiChooser((emoji) => groupLink.send(entry.id, {t: 'react', id: msg.id, emoji}))));
+    if (g.inChat && !msg.to) {
+      const pinned = (g.pinned || []).includes(msg.id);
+      rows.push(action('pin', pinned ? 'Unpin' : 'Pin', () => groupLink.send(entry.id, {t: 'pin', id: msg.id, on: !pinned})));
+    }
+    if (!mine && who && who.inChat) rows.push(action('lock', `Reply privately to ${who.name}`, () => startReply(entry, msg, who.id)));
     if (msg.text) {
       rows.push(action('copy', 'Copy', () => {
         if (navigator.clipboard) navigator.clipboard.writeText(msg.text).then(() => say('Copied'), () => null);
@@ -4016,7 +4406,8 @@ function messageInfo(entry, msg) {
 function personInfo(entry, m) {
   if (!m || !m.id) return;
   const g = entry.group;
-  const content = [el('div', {class: 'row'}, face(m), el('div', {class: 'text'}, m.name, el('small', {}, `${m.id === g.you ? 'you' : m.online ? 'online' : 'offline'}${m.admin ? ' · admin' : ''}`)))];
+  const content = [el('div', {class: 'row'}, face(m), el('div', {class: 'text'}, m.name, el('small', {}, `${m.id === g.you ? 'you' : lastActive(m)}${m.admin ? ' · admin' : ''}`)))];
+  if (m.thought) content.push(el('div', {class: 'gthought big'}, `${m.thought.mood || '💭'} ${m.thought.text}`, el('small', {}, ` · for ${until(m.thought.until)}`)));
   if (m.bio) content.push(el('p', {}, m.bio));
   if (m.position) content.push(el('div', {class: 'kv'}, el('b', {}, 'Where'), el('div', {}, `${me ? `${formatKm(distanceKm(me, m.position))} from you, ` : ''}seen ${ago(m.position.at)}`)));
   if (m.id !== g.you) {
@@ -4042,13 +4433,606 @@ function personInfo(entry, m) {
   openInfo(m.name, ...content);
 }
 
-// The start: what groups are for, and making or joining one (an invitation's link fills in its code)
+// ---- you, your thought, and the statuses ----
+
+// "3 h", "2 days": how long until a time
+function until(ms) {
+  const hours = Math.max(0, (ms - Date.now()) / 3600000);
+  return hours < 1 ? `${Math.max(1, Math.round(hours * 60))} min` : hours < 36 ? `${Math.round(hours)} h` : `${Math.round(hours / 24)} days`;
+}
+
+// Our card at the top of the groups: the photo (tap to change it), the name, the thought
+function meCard() {
+  const user = groupLink.account.user;
+  const thought = user.thought && user.thought.until > Date.now() ? user.thought : null;
+  const picture = face({avatar: user.picture, colour: 'var(--accent)'}, 'gav big');
+  picture.onclick = () => pickPhoto(async (url) => {
+    try {
+      await groupLink.update({picture: url});
+      say('Your photo is changed');
+      renderGroups();
+    } catch (error) {
+      say(error.message, 6000);
+    }
+  });
+  picture.setAttribute('role', 'button');
+  picture.setAttribute('aria-label', 'Change your photo');
+  return el('div', {class: 'mecard', id: 'mecard'}, picture,
+    el('div', {class: 'text'}, el('b', {}, user.username),
+      el('button', {type: 'button', class: `thoughtbtn${thought ? ' has' : ''}`, onclick: thoughtSheet}, thought ? `${thought.mood || '💭'} ${thought.text}` : '💭 Share your thought'),
+      thought ? el('small', {}, `for ${until(thought.until)} more`) : null),
+    el('button', {type: 'button', class: 'round', 'aria-label': 'Your profile', onclick: () => profileSheet()}, icon('contacts')));
+}
+
+// A thought: a few words the people of your groups see with your name, for an hour to a week, with a mood
+const MOODS = ['💭', '😊', '😎', '🤔', '😴', '🚗', '🏍️', '🎉', '🙏', '😤', '😢', '❤️'];
+const THOUGHT_HOURS = [['1', 'An hour'], ['4', '4 hours'], ['8', '8 hours'], ['24', 'A day'], ['72', '3 days'], ['168', 'A week']];
+function thoughtSheet() {
+  const user = groupLink.account.user;
+  const current = user.thought && user.thought.until > Date.now() ? user.thought : null;
+  let mood = (current && current.mood) || '💭';
+  const text = el('textarea', {maxlength: '140', rows: '4', placeholder: 'Heading to Bamenda · the road at Mile 4 is flooded · happy today…', 'aria-label': 'Your thought'});
+  text.value = current ? current.text : '';
+  const left = el('small', {class: 'count'}, '');
+  const lasts = el('select', {'aria-label': 'Show it for'}, ...THOUGHT_HOURS.map(([value, label]) => el('option', {value}, label)));
+  lasts.value = '24';
+  const preview = el('div', {class: 'thoughtpreview'});
+  const moods = el('div', {class: 'moods'});
+  const draw = () => {
+    left.textContent = `${text.value.length} / 140`;
+    moods.textContent = '';
+    for (const m of MOODS) moods.append(el('button', {type: 'button', class: m === mood ? 'sel' : '', 'aria-label': `Mood ${m}`, onclick: () => {
+      mood = m;
+      draw();
+    }}, m));
+    preview.textContent = '';
+    preview.append(face({avatar: user.picture, colour: 'var(--accent)'}), el('div', {class: 'text'}, el('b', {}, user.username),
+      el('span', {class: 'gthought'}, `${mood} ${text.value.trim() || 'Your words come here'}`),
+      el('small', {}, `for ${THOUGHT_HOURS.find(([v]) => v === lasts.value)[1].toLowerCase()}`)));
+  };
+  text.oninput = draw;
+  lasts.onchange = draw;
+  draw();
+  const save = async (value) => {
+    try {
+      await groupLink.update({thought: value});
+      $('info').hidden = true;
+      say(value ? `Your thought shows for ${until(Date.now() + value.hours * 3600000)}` : 'Your thought is cleared');
+      renderGroups();
+    } catch (error) {
+      say(error.message, 6000);
+    }
+  };
+  openInfo('Your thought', el('form', {class: 'grform thoughtform', id: 'thoughtform', onsubmit: (e) => {
+    e.preventDefault();
+    if (!text.value.trim()) return say('Write your thought first');
+    save({text: text.value, hours: +lasts.value, mood});
+  }}, el('small', {}, 'How you feel'), moods, el('div', {class: 'twrap'}, text, left),
+  el('label', {class: 'row'}, el('div', {class: 'text'}, 'Show it for', el('small', {}, 'Then it goes by itself')), lasts),
+  el('small', {}, 'How the others see it'), preview,
+  el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, current ? 'Change it' : 'Share it'),
+    current ? el('button', {type: 'button', onclick: () => save(null)}, 'Clear it') : null)));
+  setTimeout(() => text.focus(), 50);
+}
+
+// the statuses seen last: [{user, mine, statuses}]
+let statusPeople = [];
+let statusTimer = null;
+// The row of statuses: yours (to add one), then the others', a coloured ring for those not seen yet
+function statusStrip() {
+  const strip = el('div', {class: 'statusstrip', id: 'statusstrip'}, el('div', {class: 'stitle'}, el('b', {}, 'Status'), el('small', {}, 'Photos, videos, music and words for a day')),
+    el('div', {class: 'srow'}));
+  setTimeout(fillStatusStrip, 0);
+  return strip;
+}
+async function fillStatusStrip() {
+  try {
+    statusPeople = await groupLink.statuses();
+  } catch (error) {
+    statusPeople = [];
+  }
+  const row = document.querySelector('#statusstrip .srow');
+  if (!row) return;
+  row.textContent = '';
+  const user = groupLink.account.user;
+  const mine = statusPeople.find((p) => p.mine);
+  const add = el('button', {type: 'button', class: 'sitem mine', 'aria-label': 'Add to your status', onclick: () => (mine ? viewStatuses(statusPeople.indexOf(mine), true) : statusComposer())},
+    el('span', {class: `sring${mine ? ' seen' : ''}`}, face({avatar: user.picture}, 'gav'), el('span', {class: 'splus'}, icon('plus'))), el('small', {}, mine ? 'My status' : 'Add status'));
+  row.append(add, el('button', {type: 'button', class: 'sitem', 'aria-label': 'An instant: a photo now, seen once', onclick: instantStatus},
+    el('span', {class: 'sring instant'}, icon('camera')), el('small', {}, 'Instant')));
+  const list = document.getElementById('statuslist');
+  if (list) {
+    list.textContent = '';
+    const others = statusPeople.map((p, i) => [p, i]).filter(([p]) => !p.mine);
+    const fresh = others.filter(([p]) => p.statuses.some((st) => !st.seen));
+    const seen = others.filter(([p]) => !p.statuses.some((st) => !st.seen));
+    const rowOf = ([p, i]) => el('button', {type: 'button', class: 'gchat', onclick: () => viewStatuses(i)},
+      el('span', {class: `sring small${p.statuses.some((st) => !st.seen) ? '' : ' seen'}`}, face({avatar: p.user.picture}, 'gav')),
+      el('span', {class: 'text'}, el('span', {class: 'top'}, el('b', {}, p.user.username), el('small', {}, shortWhen(Date.parse(p.statuses[p.statuses.length - 1].at)))),
+        el('span', {class: 'bottom'}, el('small', {}, `${p.statuses.length} update${p.statuses.length === 1 ? '' : 's'}${p.user.thought ? ` · ${p.user.thought.mood || '💭'} ${p.user.thought.text}` : ''}`))));
+    if (fresh.length) list.append(el('h4', {}, 'Recent updates'), ...fresh.map(rowOf));
+    if (seen.length) list.append(el('h4', {}, 'Seen'), ...seen.map(rowOf));
+    if (!others.length) list.append(el('p', {class: 'dim', style: 'text-align:center;margin:18px'}, 'The statuses of the people of your groups come here.'));
+  }
+  renderTabs();
+  statusPeople.forEach((p, i) => {
+    if (p.mine) return;
+    const fresh = p.statuses.some((st) => !st.seen);
+    row.append(el('button', {type: 'button', class: 'sitem', 'aria-label': `${p.user.username}'s status`, onclick: () => viewStatuses(i)},
+      el('span', {class: `sring${fresh ? '' : ' seen'}${p.statuses.some((st) => st.instant && !st.seen) ? ' instant' : ''}`}, face({avatar: p.user.picture}, 'gav')),
+      el('small', {}, p.user.username)));
+  });
+}
+
+// colours for a status of words
+const STATUS_COLOURS = ['#0f766e', '#1d4ed8', '#7c3aed', '#be185d', '#c2410c', '#15803d', '#334155', '#000000'];
+
+// A new status: photos, videos and music from the phone, and words on a colour, in any mix, with a caption
+function statusComposer() {
+  const items = [];
+  const list = el('div', {class: 'sitems'});
+  const caption = el('input', {type: 'text', maxlength: '300', placeholder: 'A caption (optional)', 'aria-label': 'Caption'});
+  const share = el('button', {type: 'submit', class: 'primary', disabled: ''}, icon('send'), 'Share');
+  let reshare = false;
+  const reshareRow = switchRow('Others may reshare it', 'The people of your groups can put it in their own status, with your name on it', false, (on) => {
+    reshare = on;
+  });
+  const draw = () => {
+    list.textContent = '';
+    items.forEach((item, i) => {
+      const preview = item.kind === 'text' ? el('span', {class: 'swords', style: `background:${item.bg}`}, item.text.slice(0, 40)) :
+        item.blob.type.startsWith('image/') ? el('img', {src: item.url, alt: ''}) :
+          item.blob.type.startsWith('video/') ? el('video', {src: item.url, muted: '', playsinline: ''}) : el('span', {class: 'smusic'}, '🎵', el('small', {}, item.name));
+      list.append(el('div', {class: 'sthumb'}, preview, el('button', {type: 'button', 'aria-label': 'Take it out', onclick: () => {
+        items.splice(i, 1);
+        draw();
+      }}, icon('close'))));
+    });
+    share.disabled = !items.length;
+  };
+  const pick = (accept) => {
+    const input = el('input', {type: 'file', accept, multiple: ''});
+    input.onchange = () => {
+      for (const file of [...(input.files || [])].slice(0, 10 - items.length)) {
+        if (file.size > 25e6) {
+          say(`${file.name} is too big (25 MB at most)`, 5000);
+          continue;
+        }
+        items.push({blob: file, name: file.name, url: URL.createObjectURL(file)});
+      }
+      draw();
+    };
+    input.click();
+  };
+  const words = () => {
+    const text = el('textarea', {rows: '3', maxlength: '700', placeholder: 'Your words', 'aria-label': 'Words for the status'});
+    let bg = STATUS_COLOURS[0];
+    const colours = el('div', {class: 'swatches'}, ...STATUS_COLOURS.map((c) => el('button', {type: 'button', class: c === bg ? 'sel' : '', style: `background:${c}`, 'aria-label': c, onclick: (e) => {
+      bg = c;
+      for (const b of colours.children) b.classList.toggle('sel', b === e.currentTarget);
+      text.style.background = c;
+    }})));
+    text.style.background = bg;
+    text.classList.add('swordsin');
+    const box = el('div', {class: 'grform'}, text, colours, el('div', {class: 'buttons'}, el('button', {type: 'button', class: 'primary', onclick: () => {
+      if (!text.value.trim()) return say('Write something first');
+      items.push({kind: 'text', text: text.value.trim(), bg});
+      box.remove();
+      draw();
+    }}, 'Add the words')));
+    form.insertBefore(box, list);
+    text.focus();
+  };
+  const form = el('form', {class: 'grform', id: 'statusform'},
+    el('div', {class: 'sadd'},
+      el('button', {type: 'button', onclick: () => pick('image/*,video/*')}, icon('image'), 'Photos, videos'),
+      el('button', {type: 'button', onclick: () => pick('audio/*')}, icon('music'), 'Music'),
+      el('button', {type: 'button', onclick: words}, el('b', {}, 'Aa'), 'Words')),
+    list, caption, reshareRow, el('small', {}, 'Everyone in your groups sees it for 24 hours.'),
+    el('div', {class: 'buttons'}, share));
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (!items.length) return;
+    share.disabled = true;
+    say('Sharing your status…', 30000);
+    try {
+      await groupLink.postStatus({items: items.map((x) => (x.kind === 'text' ? x : {blob: x.blob, name: x.name})), caption: caption.value, reshare});
+      $('info').hidden = true;
+      say('Your status is shared, for 24 hours');
+      fillStatusStrip();
+    } catch (error) {
+      share.disabled = false;
+      say(error.message, 6000);
+    }
+  };
+  openInfo('New status', form);
+  draw();
+}
+
+// An instant: the camera opens, the photo goes at once, and each person sees it once
+function instantStatus() {
+  const input = el('input', {type: 'file', accept: 'image/*', capture: 'environment'});
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    say('Sending your instant…', 30000);
+    try {
+      await groupLink.postStatus({items: [{blob: file, name: file.name || 'instant.jpg'}], instant: true});
+      say('Instant sent: each person sees it once, today');
+      fillStatusStrip();
+    } catch (error) {
+      say(error.message, 6000);
+    }
+  };
+  input.click();
+}
+
+// Shows the statuses, person after person from this one (own: who saw each, and taking one away)
+function viewStatuses(start, own = false) {
+  const people = own ? [statusPeople[start]] : statusPeople.slice(start).filter((p) => !p.mine);
+  if (!people.length) return;
+  closeStory();
+  const box = el('div', {id: 'story'});
+  document.body.append(box);
+  let pi = 0;
+  // (a person's: from the first not seen)
+  let si = Math.max(0, people[0].statuses.findIndex((st) => !st.seen));
+  let ii = 0;
+  let timer = null;
+  let media = null;
+  let paused = false;
+  let left = 0;
+  let startedAt = 0;
+  const urls = [];
+  const next = () => {
+    const p = people[pi];
+    const st = p.statuses[si];
+    if (ii < st.items.length - 1) ii++;
+    else if (si < p.statuses.length - 1) {
+      si++;
+      ii = 0;
+    } else if (pi < people.length - 1) {
+      pi++;
+      si = Math.max(0, people[pi].statuses.findIndex((x) => !x.seen));
+      ii = 0;
+    } else return closeStory(true);
+    show();
+  };
+  const back = () => {
+    if (ii > 0) ii--;
+    else if (si > 0) {
+      si--;
+      ii = people[pi].statuses[si].items.length - 1;
+    } else if (pi > 0) {
+      pi--;
+      si = people[pi].statuses.length - 1;
+      ii = people[pi].statuses[si].items.length - 1;
+    }
+    show();
+  };
+  const run = (ms) => {
+    clearTimeout(timer);
+    left = ms;
+    startedAt = Date.now();
+    timer = setTimeout(next, ms);
+    const bar = box.querySelector('.sbars i.now b');
+    if (bar) {
+      bar.style.transition = 'none';
+      bar.style.width = '0%';
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        bar.style.transition = `width ${ms}ms linear`;
+        bar.style.width = '100%';
+      }));
+    }
+  };
+  const show = async () => {
+    clearTimeout(timer);
+    if (media) media.pause();
+    media = null;
+    const p = people[pi];
+    const st = p.statuses[si];
+    const item = st.items[ii];
+    box.textContent = '';
+    const bars = el('div', {class: 'sbars'}, ...st.items.map((_, k) => el('i', {class: k < ii ? 'done' : k === ii ? 'now' : ''}, el('b'))));
+    const head = el('div', {class: 'shead'}, face({avatar: p.user.picture}, 'gav'),
+      el('div', {class: 'text'}, el('b', {}, p.mine ? 'My status' : p.user.username), el('small', {}, `${st.from ? `shared from ${st.from.username} · ` : ''}${ago(st.at)}${st.instant ? ' · instant, seen once' : ''}${people[pi].statuses.length > 1 ? ` · ${si + 1} of ${p.statuses.length}` : ''}`)),
+      !p.mine && st.reshare ? el('button', {type: 'button', class: 'round', 'aria-label': 'Reshare in my status', onclick: async (e) => {
+        e.stopPropagation();
+        try {
+          await groupLink.reshareStatus(st.id);
+          say(`Shared in your status, with ${p.user.username}'s name on it`);
+        } catch (error) {
+          say(error.message, 5000);
+        }
+      }}, icon('share')) : null,
+      p.mine ? el('button', {type: 'button', class: 'round', 'aria-label': 'Take this status away', onclick: async (e) => {
+        e.stopPropagation();
+        if (!confirm('Take this status away?')) return;
+        await groupLink.deleteStatus(st.id).catch(() => null);
+        closeStory(true);
+      }}, icon('trash')) : null,
+      el('button', {type: 'button', class: 'round', 'aria-label': 'Close', onclick: (e) => {
+        e.stopPropagation();
+        closeStory(true);
+      }}, icon('close')));
+    const stage = el('div', {class: 'sstage'});
+    box.append(stage, bars, head);
+    if (st.caption) box.append(el('div', {class: 'scaption'}, st.caption));
+    if (p.mine) box.append(el('button', {type: 'button', class: 'sviews', onclick: (e) => {
+      e.stopPropagation();
+      say(st.viewers && st.viewers.length ? `Seen by ${st.viewers.join(', ')}` : 'Nobody has seen it yet', 6000);
+    }}, icon('eye'), `${(st.viewers || []).length}`));
+    // seen: told once
+    if (!p.mine && !st.seen) {
+      st.seen = true;
+      groupLink.statusSeen(st.id).catch(() => null);
+    }
+    if (item.kind === 'text') {
+      stage.append(el('div', {class: 'swordsbig', style: `background:${item.bg}`}, item.text));
+      return run(Math.min(12000, 3000 + item.text.length * 50));
+    }
+    stage.append(el('div', {class: 'sload'}, 'Loading…'));
+    let url;
+    try {
+      url = URL.createObjectURL(await groupLink.statusFile(item.file.id));
+      urls.push(url);
+    } catch (error) {
+      stage.textContent = '';
+      stage.append(el('div', {class: 'sload'}, error.message));
+      return run(2500);
+    }
+    if (people[pi] !== p || p.statuses[si] !== st || st.items[ii] !== item || !document.getElementById('story')) return;
+    stage.textContent = '';
+    if (item.kind === 'image') {
+      stage.append(el('img', {src: url, alt: ''}));
+      run(5000);
+    } else {
+      // a video, or music (with a moving picture of the sound): as long as it lasts, a minute at most
+      media = el(item.kind === 'video' ? 'video' : 'audio', {src: url, playsinline: '', autoplay: ''});
+      if (item.kind === 'audio') stage.append(el('div', {class: 'smusicbig'}, el('div', {class: 'eq'}, ...Array.from({length: 7}, () => el('i'))), el('b', {}, item.file.name.replace(/\.[a-z0-9]+$/i, ''))), media);
+      else stage.append(media);
+      media.onloadedmetadata = () => run(Math.min(60000, (Number.isFinite(media.duration) ? media.duration : 15) * 1000));
+      media.onerror = () => run(2500);
+      media.play().catch(() => null);
+    }
+  };
+  // tap the right to go on, the left to go back; hold to pause
+  let downAt = 0;
+  box.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    downAt = Date.now();
+    paused = true;
+    clearTimeout(timer);
+    left -= Date.now() - startedAt;
+    if (media) media.pause();
+    const bar = box.querySelector('.sbars i.now b');
+    if (bar) {
+      bar.style.width = getComputedStyle(bar).width;
+      bar.style.transition = 'none';
+    }
+  });
+  box.addEventListener('pointerup', (e) => {
+    if (e.target.closest('button') || !paused) return;
+    paused = false;
+    if (Date.now() - downAt < 250) return e.clientX < window.innerWidth / 3 ? back() : next();
+    if (media) media.play().catch(() => null);
+    startedAt = Date.now();
+    timer = setTimeout(next, Math.max(300, left));
+    const bar = box.querySelector('.sbars i.now b');
+    if (bar) {
+      bar.style.transition = `width ${Math.max(300, left)}ms linear`;
+      bar.style.width = '100%';
+    }
+  });
+  box.closeStory = () => {
+    clearTimeout(timer);
+    if (media) media.pause();
+    for (const u of urls) URL.revokeObjectURL(u);
+  };
+  show();
+}
+
+// Closes the statuses (then the strip shows what is new)
+function closeStory(refresh = false) {
+  const box = document.getElementById('story');
+  if (!box) return;
+  box.closeStory();
+  box.remove();
+  if (refresh) fillStatusStrip();
+}
+
+// ---- the chats home: Chats (groups and conversations of two), Status, You; a tab bar at the bottom ----
+
+// the tab shown: 'chats', 'status' or 'you'; the chats shown: 'all', 'groups' or 'direct'
+let homeTab = 'chats';
+let chatFilter = 'all';
+
+// The home of the groups (no chat open)
 function renderStart(join = pendingJoin) {
   const body = $('grbody');
   body.textContent = '';
+  if (join) homeTab = 'chats';
+  const titles = {chats: 'Chats', status: 'Status', you: 'You'};
+  body.append(el('div', {class: 'ghead'},
+    el('button', {type: 'button', class: 'round', 'aria-label': 'Back to the map', onclick: () => $('grclose').click()}, icon('back')),
+    el('h2', {}, titles[homeTab]),
+    homeTab === 'chats' ? el('button', {type: 'button', class: 'round', 'aria-label': 'New chat', onclick: () => newChatSheet()}, icon('plus')) : el('span', {class: 'round'})));
+  const page = el('div', {class: 'gpage', id: `home-${homeTab}`});
+  body.append(page);
+  if (homeTab === 'chats') chatsPage(page, join);
+  else if (homeTab === 'status') statusPage(page);
+  else youPage(page);
+  renderTabs();
+}
+
+// The tab bar: Chats (with the unread count), Status (a dot when something is new), You
+function renderTabs() {
+  let bar = $('grtabs');
+  if (!bar) {
+    bar = el('nav', {id: 'grtabs', 'aria-label': 'Chats, status and you'});
+    $('grmain').append(bar);
+  }
+  bar.hidden = !!groupOpen || !groupLink.account;
+  bar.textContent = '';
+  const unread = groupLink.list().reduce((n, e) => n + (e.unread || 0), 0);
+  const freshStatus = statusPeople.some((p) => !p.mine && p.statuses.some((st) => !st.seen));
+  for (const [tab, label, picture, badge] of [['chats', 'Chats', 'chat', unread ? String(Math.min(99, unread)) : ''], ['status', 'Status', 'album', freshStatus ? '•' : ''],
+    ['you', 'You', 'contacts', '']]) {
+    bar.append(el('button', {type: 'button', class: tab === homeTab ? 'sel' : '', 'data-tab': tab, onclick: () => {
+      homeTab = tab;
+      renderStart(null);
+    }}, el('span', {class: 'ticon'}, icon(picture), badge ? el('i', {class: badge === '•' ? 'dot' : ''}, badge === '•' ? '' : badge) : null), el('small', {}, label)));
+  }
+}
+
+// a chat's name and picture: a group's, or the other person's in a conversation of two
+function chatPerson(entry) {
+  const g = entry.group;
+  return entry.dm && g ? g.members.find((m) => m.id !== g.you) || null : null;
+}
+function chatName(entry) {
+  const other = chatPerson(entry);
+  return other ? other.name : entry.name || (entry.dm ? 'Direct message' : 'Group');
+}
+function chatFace(entry) {
+  const other = chatPerson(entry);
+  if (other) return face(other);
+  const initials = (entry.name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase();
+  return el('span', {class: 'gav ginit'}, initials || '#');
+}
+// when a chat last moved: its last message, else when it was made
+function chatTime(entry) {
+  const last = entry.messages && entry.messages[entry.messages.length - 1];
+  return Date.parse((last && last.at) || (entry.group && entry.group.created) || 0) || 0;
+}
+// "14:32", "Yesterday", "Mon", "03/12"
+function shortWhen(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const today = new Date();
+  const days = Math.floor((new Date(today.toDateString()) - new Date(d.toDateString())) / 86400000);
+  if (days === 0) return clock(d.toISOString());
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return d.toLocaleDateString(undefined, {weekday: 'short'});
+  return d.toLocaleDateString(undefined, {day: '2-digit', month: '2-digit'});
+}
+
+// Chats: every group and conversation of two, the newest first
+function chatsPage(page, join) {
+  if (join) page.append(joinCard(join));
+  page.append(el('div', {class: 'segment gfilter'}, ...[['all', 'All'], ['groups', 'Groups'], ['direct', 'Direct']].map(([value, label]) =>
+    el('button', {type: 'button', class: value === chatFilter ? 'sel' : '', onclick: () => {
+      chatFilter = value;
+      renderStart(null);
+    }}, label))));
+  const list = groupLink.list().filter((e) => chatFilter === 'all' || (chatFilter === 'direct') === !!e.dm).sort((a, b) => chatTime(b) - chatTime(a));
+  if (!list.length) {
+    page.append(el('div', {class: 'gempty'}, el('div', {class: 'big'}, chatFilter === 'direct' ? '💬' : '🧭'),
+      el('b', {}, chatFilter === 'direct' ? 'No direct messages yet' : 'No chats yet'),
+      el('p', {}, chatFilter === 'direct' ? 'Write to someone of your groups: ＋, then "Message someone".' :
+        'Make a group for a trip, your family or your team: everyone in it sees where the others are, chats and calls.'),
+      el('div', {class: 'buttons', style: 'justify-content:center'},
+        el('button', {type: 'button', class: 'primary', onclick: () => (chatFilter === 'direct' ? peopleSheet() : makeSheet())}, icon(chatFilter === 'direct' ? 'chat' : 'users'), chatFilter === 'direct' ? 'Message someone' : 'Make a group'),
+        chatFilter === 'direct' ? null : el('button', {type: 'button', onclick: () => joinSheet()}, icon('userplus'), 'Join with a code'))));
+    return;
+  }
+  const rows = el('div', {class: 'gchats'});
+  for (const entry of list) {
+    const g = entry.group;
+    const last = entry.messages && [...entry.messages].reverse().find((m) => m.kind !== 'system' || !entry.dm);
+    const who = last && last.from && memberOf(entry, last.from);
+    const other = chatPerson(entry);
+    const line = !last ? (other ? lastActive(other) : 'No messages yet') :
+      `${last.kind === 'system' || entry.dm ? (last.from === (g && g.you) ? 'You: ' : '') : `${last.from === (g && g.you) ? 'You' : who ? who.name : 'Someone'}: `}${last.kind === 'deleted' ? 'deleted' : gist(last)}`;
+    rows.append(el('button', {type: 'button', class: `gchat${entry.unread ? ' unread' : ''}`, 'data-id': entry.id, onclick: () => {
+      groupOpen = entry.id;
+      groupPanel = null;
+      renderGroups();
+    }}, el('span', {class: 'gchatface'}, chatFace(entry), other && other.online ? el('i', {class: 'on'}) : null),
+    el('span', {class: 'text'}, el('span', {class: 'top'}, el('b', {}, chatName(entry)), el('small', {}, shortWhen(chatTime(entry)))),
+      el('span', {class: 'bottom'}, el('small', {}, entry.connected === false ? 'Connecting…' : line),
+        entry.unread ? el('i', {class: 'count'}, String(Math.min(99, entry.unread))) : null))));
+  }
+  page.append(rows);
+}
+
+// Status: yours and the instant first, then the others' (new ones, then those seen)
+function statusPage(page) {
+  page.append(statusStrip(), el('div', {id: 'statuslist'}));
+}
+
+// You: your photo, name and thought; your thought in full; sharing where you are; the chat's look; the account
+function youPage(page) {
   const user = groupLink.account.user;
-  body.append(el('div', {class: 'grwelcome'}, el('div', {class: 'big'}, '🧭'), el('h2', {}, `Travel together, ${user.username}`),
-    el('p', {}, 'Make a group for a trip, your family or your team, and invite people by their email. Everyone in it sees where the others are, the routes they follow, and can suggest a shorter way while they drive. Chat, and call with voice or video.')));
+  const thought = user.thought && user.thought.until > Date.now() ? user.thought : null;
+  page.append(meCard(),
+    el('div', {class: 'gcardbig', id: 'thoughtcard'}, el('div', {class: 'gcardhead'}, el('b', {}, '💭 Your thought'), el('small', {}, 'The people of your groups see it with your name')),
+      thought ? el('div', {class: 'thoughtview'}, el('span', {class: 'mood'}, thought.mood || '💭'), el('div', {}, el('p', {}, thought.text), el('small', {}, `Shows for ${until(thought.until)} more`))) :
+        el('p', {class: 'dim'}, 'Nothing shared now. A thought is a few words for an hour, a day or up to a week: where you are heading, how the road is, what you feel.'),
+      el('div', {class: 'buttons'}, el('button', {type: 'button', class: 'primary', onclick: thoughtSheet}, thought ? 'Change it' : 'Share a thought'),
+        thought ? el('button', {type: 'button', onclick: async () => {
+          await groupLink.update({thought: null}).catch((error) => say(error.message));
+          renderGroups();
+        }}, 'Clear it') : null)),
+    el('div', {class: 'gcardbig'}, switchRow('Share my location live', 'Your groups see you move, and the route you follow', !!state.sharing, (on) => setSharing(on)),
+      el('div', {class: 'row', style: 'cursor:pointer', onclick: () => chatLookSheet()}, el('span', {class: 'hicon'}, icon('sliders')), el('div', {class: 'text'}, 'The chat\'s look', el('small', {}, 'Background, bubbles and ticks'))),
+      el('div', {class: 'row', style: 'cursor:pointer', onclick: () => profileSheet()}, el('span', {class: 'hicon'}, icon('contacts')), el('div', {class: 'text'}, 'Profile', el('small', {}, 'Name, picture and a few words')))),
+    accountCard());
+}
+
+// ＋: message someone, make a group, join one
+function newChatSheet() {
+  const row = (picture, title, about, fn) => el('div', {class: 'row', style: 'cursor:pointer', onclick: () => {
+    $('info').hidden = true;
+    fn();
+  }}, el('span', {class: 'hicon'}, icon(picture)), el('div', {class: 'text'}, title, el('small', {}, about)));
+  openInfo('New chat',
+    row('chat', 'Message someone', 'A conversation of two with someone of your groups', peopleSheet),
+    row('users', 'New group', 'For a trip, your family or your team', makeSheet),
+    row('userplus', 'Join a group', 'With the code of an invitation', () => joinSheet()));
+}
+
+// The people of all our groups, to write to one directly
+function peopleSheet() {
+  const seen = new Set();
+  const people = [];
+  for (const entry of groupLink.list()) {
+    const g = entry.group;
+    if (!g || entry.dm) continue;
+    for (const m of g.members) {
+      if (!m.joined || m.id === g.you || seen.has(m.name)) continue;
+      seen.add(m.name);
+      people.push({entry, m});
+    }
+  }
+  if (!people.length) return openInfo('Message someone', el('p', {}, 'Nobody yet: the people of your groups come here. Make a group and invite someone first.'));
+  openInfo('Message someone', ...people.map(({entry, m}) => el('div', {class: 'gperson', style: 'cursor:pointer', onclick: async () => {
+    $('info').hidden = true;
+    say(`Opening your chat with ${m.name}…`);
+    try {
+      const chat = await groupLink.directMessage(entry.id, m.id);
+      groupOpen = chat.id;
+      groupPanel = null;
+      renderGroups();
+    } catch (error) {
+      say(error.message, 6000);
+    }
+  }}, face(m), el('div', {class: 'text'}, el('b', {}, m.name), m.thought ? el('span', {class: 'gthought'}, `${m.thought.mood || '💭'} ${m.thought.text}`) : null, el('small', {}, `${lastActive(m)} · in ${entry.name}`)))));
+}
+
+// Making and joining a group, in a sheet
+function makeSheet() {
+  openInfo('New group', makeForm());
+  setTimeout(() => $('infobody').querySelector('input').focus(), 50);
+}
+function joinSheet(join = null) {
+  openInfo('Join a group', joinCard(join));
+  setTimeout(() => $('infobody').querySelector('input').focus(), 50);
+}
+
+// An invitation's code (or link), to join
+function joinCard(join = null) {
+  const user = groupLink.account.user;
   // join: the code from the invitation, sent to our email (its link fills it in)
   const code = el('input', {type: 'text', placeholder: 'The invitation\'s code or link', autocapitalize: 'characters', 'aria-label': 'Invitation code'});
   if (join) code.value = join.code;
@@ -4068,6 +5052,7 @@ function renderStart(join = pendingJoin) {
     try {
       say('Joining…');
       const entry = await groupLink.join(text);
+      $('info').hidden = true;
       pendingJoin = null;
       askToNotify();
       say(`You joined "${entry.name}"`);
@@ -4076,6 +5061,11 @@ function renderStart(join = pendingJoin) {
       say(`Couldn't join: ${error.message}`, 7000);
     }
   };
+  return joinForm;
+}
+
+// A new group, by its name
+function makeForm() {
   const name = el('input', {type: 'text', placeholder: 'The group\'s name, e.g. Trip to Kumasi', maxlength: '60', 'aria-label': 'Group name'});
   const make = el('form', {class: 'grform'}, el('h3', {}, el('span', {class: 'hicon'}, icon('users')), 'Make a group'), name,
     el('small', {}, 'You are its admin: you invite people, choose who is in the chat, and can take anyone out.'),
@@ -4085,6 +5075,7 @@ function renderStart(join = pendingJoin) {
     try {
       say('Making the group…');
       const entry = await groupLink.create(name.value.trim() || 'Our group');
+      $('info').hidden = true;
       askToNotify();
       openGroups(entry.id);
       groupPanel = 'invite';
@@ -4093,8 +5084,7 @@ function renderStart(join = pendingJoin) {
       say(`Couldn't make the group: ${error.message}`, 7000);
     }
   };
-  body.append(join ? joinForm : make, join ? make : joinForm, accountCard());
-  if (join) code.focus();
+  return make;
 }
 
 // Our account, small: picture, name, email; to change them, or log out
@@ -4154,128 +5144,455 @@ function renderInstall() {
     el('small', {}, 'Then open Dotpath from your home screen.')));
 }
 
-// The account screens, as the rest: glass pieces over the blurred map
+// The account screens, as the rest: glass pieces over the blurred map. Written for someone who has never seen
+// Dotpath: each field says what is wrong with it, under it, before anything is sent; the server's state shows at
+// the top (and its address only under "Groups server", for those who need it); every wait says so.
 function renderAccount() {
   const body = $('grbody');
   body.textContent = '';
   const join = pendingJoin;
-  const server = el('input', {type: 'url', placeholder: 'wss://… the groups server', 'aria-label': 'Server', autocomplete: 'off'});
-  server.value = (join && join.server) || lastServer();
-  const email = el('input', {type: 'email', placeholder: 'Email', 'aria-label': 'Email', autocomplete: 'email'});
-  email.value = accountEmail;
-  const password = (placeholder, auto) => el('input', {type: 'password', placeholder, 'aria-label': placeholder, autocomplete: auto});
+  const draft = signupDraft;
+  // the groups server: the invitation's, the one used last, else this site's own
+  let serverText = (join && join.server) || lastServer();
+  const head = (emoji, title, text) => el('div', {class: 'grwelcome'}, el('div', {class: 'big'}, emoji), el('h2', {}, title), el('p', {}, text));
+  const below = (...links) => el('div', {class: 'buttons', style: 'justify-content:center'}, ...links);
   const step = (name) => {
-    accountEmail = email.value.trim() || accountEmail;
     accountStep = name;
     renderAccount();
   };
-  const link = (text, name) => el('button', {type: 'button', class: 'ghost', style: 'color:var(--accent);background:none;border:0;box-shadow:none', onclick: () => step(name)}, text);
-  // runs what a form does, its button off meanwhile; a refusal is said
-  const busy = async (form, fn) => {
+  const link = (text, fn) => el('button', {type: 'button', class: 'ghost linkbtn', onclick: fn}, text);
+  // a field: its input, and its own error line under it
+  const field = (input, hint = '') => {
+    const error = el('small', {class: 'fielderr', role: 'alert'});
+    const help = hint ? el('small', {class: 'fieldhint'}, hint) : null;
+    const box = el('div', {class: 'field'}, input, help, error);
+    input.addEventListener('input', () => {
+      box.classList.remove('bad');
+      error.textContent = '';
+    });
+    // (the phone's keyboard mustn't hide the field being typed in)
+    input.addEventListener('focus', () => setTimeout(() => input.scrollIntoView({block: 'center', behavior: 'smooth'}), 300));
+    return {box, input, bad: (text) => {
+      box.classList.add('bad');
+      error.textContent = text;
+    }};
+  };
+  const text = (placeholder, attrs = {}) => field(el('input', Object.assign({type: 'text', placeholder, 'aria-label': placeholder}, attrs)), attrs.hint);
+  // a password, with an eye to show it
+  const secret = (placeholder, auto) => {
+    const input = el('input', {type: 'password', placeholder, 'aria-label': placeholder, autocomplete: auto});
+    const eye = el('button', {type: 'button', class: 'eye', 'aria-label': 'Show the password', onclick: () => {
+      const shown = input.type === 'password';
+      input.type = shown ? 'text' : 'password';
+      eye.textContent = '';
+      eye.append(icon(shown ? 'eyeoff' : 'eye'));
+      eye.setAttribute('aria-label', shown ? 'Hide the password' : 'Show the password');
+    }}, icon('eye'));
+    const f = field(input);
+    f.box.classList.add('pw');
+    f.box.insertBefore(eye, input.nextSibling);
+    return f;
+  };
+  const emailField = () => {
+    const f = text('Email', {type: 'email', autocomplete: 'email', inputmode: 'email', autocapitalize: 'off', spellcheck: 'false'});
+    f.input.value = accountEmail || (draft && draft.email) || '';
+    return f;
+  };
+  // checks, as the server does, said before sending
+  const checks = {
+    email: (v) => (!v ? 'Type your email' : !/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(v) ? 'That doesn\'t look like an email (name@example.com)' : v.length > 120 ? 'That email is too long' : ''),
+    username: (v) => (!v ? 'Choose a username: it is how others see you' : v.length < 2 ? 'At least 2 letters' : v.length > 30 ? '30 letters at most' : /[<>&"@]/.test(v) ? 'No < > & " or @ in a username' : ''),
+    password: (v) => (!v ? 'Choose a password' : v.length < 8 ? `At least 8 characters (${v.length} now)` : v.length > 200 ? 'That password is too long' : ''),
+  };
+  // the groups server, at the top of each form: reached, or not (with its address to change)
+  const serverInput = el('input', {type: 'url', 'aria-label': 'Groups server address', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'wss://example.com/groups'});
+  serverInput.value = serverText;
+  const status = el('div', {class: 'serverstate checking'}, el('span', {class: 'dot'}), el('span', {class: 'what'}, 'Connecting to the groups server…'));
+  const advanced = el('details', {class: 'advanced'}, el('summary', {}, 'Groups server'), el('small', {}, 'Where the accounts and groups are kept. The app\'s owner gives this address; it comes in invitation links too.'),
+    serverInput, el('div', {class: 'buttons'}, el('button', {type: 'button', onclick: () => {
+      try {
+        serverText = normalizeServer(serverInput.value);
+        serverInput.value = serverText;
+        rememberServer(serverText);
+        probe(true);
+      } catch (error) {
+        say(error.message, 5000);
+      }
+    }}, 'Use this server')));
+  let serverOk = null;
+  const showStatus = (state, words) => {
+    status.className = `serverstate ${state}`;
+    status.querySelector('.what').textContent = words;
+  };
+  // (chosen: an address typed and "Use this server" pressed - said as it is, not replaced)
+  const probe = async (chosen = false) => {
+    serverOk = null;
+    showStatus('checking', 'Connecting to the groups server…');
+    let result = await probeServer(serverText);
+    // the address kept from before can't be reached (e.g. "localhost" kept, the app now opened from another
+    // address): the server the app was opened from, when there is one
+    if (!result.ok && !chosen && GROUP_SERVER && serverText !== GROUP_SERVER) {
+      const own = await probeServer(GROUP_SERVER);
+      if (own.ok) {
+        serverText = GROUP_SERVER;
+        serverInput.value = serverText;
+        rememberServer(serverText);
+        result = own;
+      }
+    }
+    serverOk = result.ok;
+    serverInfo = result.info || {};
+    if (result.ok) {
+      showStatus('ok', serverInfo.openAccounts ? 'Connected to a test server' : 'Connected');
+      if (serverInfo.openAccounts && accountStep === 'login' && status.isConnected) offerQuick();
+    } else {
+      showStatus('bad', result.reason);
+      advanced.open = true;
+    }
+  };
+  // a test server: in with a name alone (the usual login stays, under a link)
+  const quickBox = el('div');
+  const offerQuick = () => {
+    const name = text('Your name', {maxlength: '30', autocomplete: 'nickname', autocapitalize: 'words', hint: 'How the others see you, e.g. Kofi'});
+    const picture = facePicker('🙂');
+    const form = el('form', {class: 'grform', id: 'quickform', novalidate: ''}, el('h3', {}, el('span', {class: 'hicon'}, icon('users')), 'Start testing'),
+      el('div', {class: 'testnote'}, icon('info'), el('span', {}, 'This is a test server: no email or password. Type a name to come in; the same name later is the same account.')),
+      name.box, el('small', {}, 'Your picture on the map:'), picture.box,
+      el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, 'Come in')));
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const value = name.input.value.replace(/\s+/g, ' ').trim();
+      if (firstBad([[name, checks.username(value)]])) return;
+      busy(form, 'Coming in…', async () => {
+        await groupLink.quick(needServer(), {username: value, picture: picture.value()});
+        say(`Welcome, ${value}`);
+        done();
+      });
+    };
+    quickBox.textContent = '';
+    quickBox.append(form);
+    const login = body.querySelector('#loginform');
+    if (login) {
+      login.hidden = true;
+      quickBox.append(below(link('Use an email and a password instead', () => {
+        login.hidden = !login.hidden;
+      })));
+    }
+    name.input.focus();
+  };
+  // what a form does, with its button saying it is busy; a refusal under the button, and on the field it is about
+  const busy = async (form, label, fn) => {
     const button = form.querySelector('button[type=submit]');
+    if (button.disabled) return;
+    const words = button.textContent;
     button.disabled = true;
+    button.textContent = label;
+    button.classList.add('waiting');
     const old = form.querySelector('.formerr');
     if (old) old.remove();
     try {
       await fn();
     } catch (error) {
-      const text = error.message.charAt(0).toUpperCase() + error.message.slice(1);
-      say(text, 7000);
-      if (form.isConnected) form.append(el('div', {class: 'formerr', role: 'alert'}, text));
+      const message = friendly(error);
+      if (form.isConnected) form.querySelector('.buttons').before(el('div', {class: 'formerr', role: 'alert'}, message));
     }
-    button.disabled = false;
+    if (button.isConnected) {
+      button.disabled = false;
+      button.textContent = words;
+      button.classList.remove('waiting');
+    }
   };
-  const head = (emoji, title, text) => el('div', {class: 'grwelcome'}, el('div', {class: 'big'}, emoji), el('h2', {}, title), el('p', {}, text));
-  const remember = () => {
+  const needServer = () => {
+    if (serverOk === false) throw new Error('The groups server can\'t be reached: see "Groups server" above.');
     try {
-      localStorage.setItem('group-server', server.value.trim());
+      serverText = normalizeServer(serverInput.value || serverText);
     } catch (error) {
-      void 0;
+      advanced.open = true;
+      throw error;
     }
+    rememberServer(serverText);
+    return serverText;
   };
-  const below = (...links) => el('div', {class: 'buttons', style: 'justify-content:center'}, ...links);
-  // logged in: the invitation waiting, else the groups
   const done = () => {
     accountStep = 'login';
+    signupDraft = null;
     askToNotify();
     groupOpen = null;
     renderGroups();
   };
+  const version = el('small', {class: 'buildstamp'}, `Dotpath, version of ${self.DOTPATH_BUILD || 'unknown date'}`);
+  const firstBad = (list) => {
+    // (what was wrong before and is right now goes: only what is wrong now shows)
+    for (const [f] of list) {
+      f.box.classList.remove('bad');
+      f.box.querySelector('.fielderr').textContent = '';
+    }
+    for (const [f, problem] of list) {
+      if (problem) {
+        f.bad(problem);
+        f.input.focus();
+        return true;
+      }
+    }
+    return false;
+  };
+
   if (accountStep === 'signup') {
-    const username = el('input', {type: 'text', placeholder: 'Username', 'aria-label': 'Username', maxlength: '30', autocomplete: 'username'});
-    const pass = password('Password (8 characters or more)', 'new-password');
-    const again = password('The password again', 'new-password');
-    const bio = el('input', {type: 'text', placeholder: 'A few words about you (optional)', maxlength: '300', 'aria-label': 'Bio'});
-    const picture = facePicker('🙂');
-    const form = el('form', {class: 'grform', id: 'signupform'}, el('h3', {}, el('span', {class: 'hicon'}, icon('contacts')), 'Create your account'),
-      username, email, pass, again, el('small', {}, 'Your picture on the map (optional):'), picture.box, bio, server,
+    const username = text('Username', {maxlength: '30', autocomplete: 'username', autocapitalize: 'words', hint: 'How the others see you, e.g. Kofi A.'});
+    const email = emailField();
+    const pass = secret('Password (8 characters or more)', 'new-password');
+    const again = secret('The password again', 'new-password');
+    const bio = text('A few words about you (optional)', {maxlength: '300'});
+    const picture = facePicker((draft && draft.picture) || '🙂');
+    if (draft) {
+      username.input.value = draft.username || '';
+      bio.input.value = draft.bio || '';
+    }
+    // (a password too short, or the two not the same, said as typed)
+    pass.input.addEventListener('input', () => {
+      const n = pass.input.value.length;
+      if (n && n < 8) pass.box.querySelector('.fieldhint') || pass.box.append(el('small', {class: 'fieldhint'}));
+      const hint = pass.box.querySelector('.fieldhint');
+      if (hint) hint.textContent = n ? (n < 8 ? `${8 - n} more character${8 - n === 1 ? '' : 's'}` : 'Good length') : '';
+    });
+    again.input.addEventListener('input', () => {
+      if (again.input.value && pass.input.value.startsWith(again.input.value)) return;
+      if (again.input.value && again.input.value !== pass.input.value) again.bad('Not the same as the password above');
+    });
+    const form = el('form', {class: 'grform', id: 'signupform', novalidate: ''}, el('h3', {}, el('span', {class: 'hicon'}, icon('contacts')), 'Create your account'),
+      username.box, email.box, pass.box, again.box, el('small', {}, 'Your picture on the map (optional):'), picture.box, bio.box,
       el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, 'Create the account')),
-      el('small', {}, 'A code is sent to your email to verify it.'));
+      el('small', {}, 'Next, we send a 6-digit code to your email to check it is yours.'));
     form.onsubmit = (e) => {
       e.preventDefault();
-      busy(form, async () => {
-        if (pass.value !== again.value) throw new Error('the two passwords are not the same');
-        remember();
-        await groupLink.signup(server.value.trim(), {email: email.value, username: username.value, password: pass.value, picture: picture.value(), bio: bio.value});
-        step('verify');
+      const values = {username: username.input.value.replace(/\s+/g, ' ').trim(), email: email.input.value.trim().toLowerCase(), password: pass.input.value};
+      if (firstBad([[username, checks.username(values.username)], [email, checks.email(values.email)], [pass, checks.password(values.password)],
+        [again, again.input.value !== values.password ? (again.input.value ? 'Not the same as the password above' : 'Type the password again') : '']])) return;
+      signupDraft = {username: values.username, email: values.email, bio: bio.input.value, picture: picture.value()};
+      busy(form, 'Creating your account…', async () => {
+        try {
+          const answer = await groupLink.signup(needServer(), Object.assign({}, values, {picture: picture.value(), bio: bio.input.value.trim()}));
+          codeDelivery = answer && answer.delivery;
+          accountEmail = values.email;
+          codeSentAt = Date.now();
+          step('verify');
+        } catch (error) {
+          if (error.status === 409 && /username/.test(error.message)) username.bad('This username is taken: try another');
+          else if (error.status === 409) email.bad('There is already an account with this email');
+          throw error;
+        }
       });
     };
     body.append(head('👋', 'Welcome to Dotpath', 'With an account, the people you travel with see you on the map, chat and guide you. Only the groups you join see where you are.'),
-      form, below(link('I have an account: log in', 'login')));
+      status, advanced, form, below(link('I have an account: log in', () => step('login'))), version);
+    if (!draft) username.input.focus();
   } else if (accountStep === 'verify' || accountStep === 'reset') {
     const reset = accountStep === 'reset';
-    const code = el('input', {type: 'text', inputmode: 'numeric', placeholder: '6-digit code', maxlength: '7', autocomplete: 'one-time-code', 'aria-label': 'Code',
-      style: 'letter-spacing:0.3em;text-align:center;font-size:22px;font-weight:700'});
-    const pass = password('New password (8 characters or more)', 'new-password');
-    const form = el('form', {class: 'grform', id: 'codeform'}, el('h3', {}, el('span', {class: 'hicon'}, icon('mail')), reset ? 'A new password' : 'Verify your email'),
-      el('small', {}, `We sent a code to ${accountEmail || 'your email'}. It works for 15 minutes.`), code, reset ? pass : null,
-      el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, reset ? 'Set the password' : 'Verify'),
-        reset ? null : el('button', {type: 'button', onclick: () => groupLink.resend(server.value.trim(), accountEmail).then(() => say('A new code is on its way'), (error) => say(error.message, 6000))}, 'Send it again')));
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      busy(form, async () => {
-        if (reset) await groupLink.reset(server.value.trim(), accountEmail, code.value, pass.value);
-        else await groupLink.verify(server.value.trim(), accountEmail, code.value);
-        say(reset ? 'Your new password is set' : 'Your email is verified: welcome!');
+    const code = el('input', {type: 'text', inputmode: 'numeric', placeholder: '000000', maxlength: '9', autocomplete: 'one-time-code', 'aria-label': 'The 6-digit code', class: 'codebox'});
+    const codeField = field(code);
+    const pass = secret('New password (8 characters or more)', 'new-password');
+    const resend = el('button', {type: 'button'}, 'Send it again');
+    // (again only after 30 seconds, as the server allows)
+    const tick = () => {
+      if (!resend.isConnected) return;
+      const left = Math.ceil((codeSentAt + 30000 - Date.now()) / 1000);
+      resend.disabled = left > 0;
+      resend.textContent = left > 0 ? `Send it again (${left} s)` : 'Send it again';
+      if (left > 0) setTimeout(tick, 1000);
+    };
+    resend.onclick = async () => {
+      resend.disabled = true;
+      try {
+        const answer = reset ? await groupLink.forgot(needServer(), accountEmail) : await groupLink.resend(needServer(), accountEmail);
+        codeDelivery = answer && answer.delivery;
+        codeSentAt = Date.now();
+        say(codeDelivery === 'log' ? 'A new code: in the server\'s window' : `A new code is on its way to ${accountEmail}`);
+      } catch (error) {
+        say(friendly(error), 6000);
+      }
+      tick();
+    };
+    const where = codeDelivery === 'log' ?
+      el('div', {class: 'testnote'}, icon('info'), el('span', {}, 'This is a test server: it sends no emails. The code is written in the window where the server runs (after "email to ', el('b', {}, accountEmail), '").')) :
+      el('small', {}, 'It can take a minute. Look in spam or promotions too.');
+    const form = el('form', {class: 'grform', id: 'codeform', novalidate: ''}, el('h3', {}, el('span', {class: 'hicon'}, icon('mail')), reset ? 'Set a new password' : 'Check your email'),
+      el('p', {class: 'sentto'}, 'We sent a 6-digit code to ', el('b', {}, accountEmail || 'your email'), '. It works for 15 minutes.'), where,
+      codeField.box, reset ? pass.box : null,
+      el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, reset ? 'Set the password' : 'Verify'), resend));
+    const submit = () => {
+      const digits = code.value.replace(/\D/g, '');
+      if (digits.length !== 6) return codeField.bad(digits.length ? `The code has 6 digits (${digits.length} typed)` : 'Type the 6-digit code from the email');
+      if (reset && checks.password(pass.input.value)) return pass.bad(checks.password(pass.input.value));
+      busy(form, reset ? 'Setting it…' : 'Checking…', async () => {
+        try {
+          if (reset) await groupLink.reset(needServer(), accountEmail, digits, pass.input.value);
+          else await groupLink.verify(needServer(), accountEmail, digits);
+        } catch (error) {
+          if (/code/.test(error.message)) codeField.bad(friendly(error));
+          throw error;
+        }
+        say(reset ? 'Your new password is set: you are logged in' : 'Your email is verified: welcome to Dotpath!', 5000);
         done();
       });
     };
-    body.append(head(reset ? '🔑' : '✉️', reset ? 'Check your email' : 'One more step', 'Type the code from the email (look in spam too).'), form,
-      below(link('Back to logging in', 'login')));
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      submit();
+    };
+    // six digits typed or pasted: checked at once (with a new password to type, on Set)
+    code.addEventListener('input', () => {
+      const digits = code.value.replace(/\D/g, '').slice(0, 6);
+      if (code.value !== digits) code.value = digits;
+      if (digits.length === 6 && !reset) submit();
+    });
+    body.append(head(reset ? '🔑' : '✉️', reset ? 'Check your email' : 'One more step', reset ? 'Type the code we sent, then your new password.' : 'Type the code we sent, to show the email is yours.'),
+      status, advanced, form,
+      below(link(reset ? 'Back to logging in' : 'Wrong email? Change it', () => step(reset ? 'login' : 'signup')), reset ? null : link('Log in instead', () => step('login'))), version);
+    tick();
     code.focus();
   } else if (accountStep === 'forgot') {
-    const form = el('form', {class: 'grform'}, el('h3', {}, el('span', {class: 'hicon'}, icon('mail')), 'Forgot your password?'), email, server,
+    const email = emailField();
+    const form = el('form', {class: 'grform', novalidate: ''}, el('h3', {}, el('span', {class: 'hicon'}, icon('mail')), 'Forgot your password?'), email.box,
       el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, 'Send me a code')));
     form.onsubmit = (e) => {
       e.preventDefault();
-      busy(form, async () => {
-        await groupLink.forgot(server.value.trim(), email.value.trim());
+      const value = email.input.value.trim().toLowerCase();
+      if (firstBad([[email, checks.email(value)]])) return;
+      busy(form, 'Sending…', async () => {
+        const answer = await groupLink.forgot(needServer(), value);
+        codeDelivery = answer && answer.delivery;
+        accountEmail = value;
+        codeSentAt = Date.now();
         step('reset');
       });
     };
-    body.append(head('🔑', 'A new password', 'We send a code to your email; with it you choose a new password.'), form, below(link('Back to logging in', 'login')));
+    body.append(head('🔑', 'A new password', 'Type your account\'s email: we send a code to it, and with it you choose a new password.'), status, advanced, form,
+      below(link('Back to logging in', () => step('login'))), version);
+    email.input.focus();
   } else {
-    const pass = password('Password', 'current-password');
-    const form = el('form', {class: 'grform', id: 'loginform'}, el('h3', {}, el('span', {class: 'hicon'}, icon('contacts')), 'Log in'), email, pass, server,
-      el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, 'Log in'), link('Forgot the password?', 'forgot')));
+    const email = emailField();
+    const pass = secret('Password', 'current-password');
+    const noAccount = el('div', {class: 'buttons', hidden: ''}, link('Create an account with this email', () => {
+      accountEmail = email.input.value.trim();
+      step('signup');
+    }));
+    const form = el('form', {class: 'grform', id: 'loginform', novalidate: ''}, el('h3', {}, el('span', {class: 'hicon'}, icon('contacts')), 'Log in'), email.box, pass.box,
+      el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, 'Log in'), link('Forgot the password?', () => {
+        accountEmail = email.input.value.trim();
+        step('forgot');
+      })), noAccount);
     form.onsubmit = (e) => {
       e.preventDefault();
-      busy(form, async () => {
-        remember();
+      const value = email.input.value.trim().toLowerCase();
+      if (firstBad([[email, checks.email(value)], [pass, pass.input.value ? '' : 'Type your password']])) return;
+      noAccount.hidden = true;
+      busy(form, 'Logging in…', async () => {
         try {
-          await groupLink.login(server.value.trim(), email.value.trim(), pass.value);
+          await groupLink.login(needServer(), value, pass.input.value);
         } catch (error) {
           // not verified yet: a new code was sent
-          if (error.status === 403) step('verify');
+          if (error.status === 403) {
+            accountEmail = value;
+            codeSentAt = Date.now();
+            say('Your email isn\'t verified yet: we sent a new code', 6000);
+            step('verify');
+            return;
+          }
+          if (error.status === 401) {
+            pass.bad('The email or the password is wrong');
+            noAccount.hidden = false;
+          }
           throw error;
         }
         done();
       });
     };
-    body.append(head('🧭', join ? 'You are invited' : 'Travel together', join ? 'Log in with the account of the email the invitation was sent to (or create it), then join.' :
-      'Log in to see the people you travel with on the map, chat and call them.'), form,
-    below(link('New here? Create an account', 'signup')));
+    body.append(head('🧭', join ? 'You are invited' : 'Travel together', join ? 'Log in with the account of the email the invitation was sent to, or create that account, then join.' :
+      'Log in to see the people you travel with on the map, chat and call them.'), status, advanced, quickBox, form,
+    below(link('New here? Create an account', () => {
+      accountEmail = email.input.value.trim();
+      step('signup');
+    })), version);
+    if (!email.input.value) email.input.focus();
   }
+  probe();
+}
+
+// what the groups server said it is: {openAccounts (a test server: a name is enough), delivery, lan (its address on
+// the Wi-Fi, a test server's)}
+let serverInfo = {};
+let serverInfoAsked = false;
+// Asks the account's server what it is, once (logged in from before, the login screen didn't)
+function ensureServerInfo() {
+  if (serverInfoAsked || !groupLink.account) return Promise.resolve();
+  serverInfoAsked = true;
+  return fetch(`${groupLink.account.server.replace(/^ws/, 'http').replace(/\/+$/, '')}/api/info`).then((r) => r.json()).then((info) => {
+    serverInfo = Object.assign({}, serverInfo, info);
+  }, () => {
+    serverInfoAsked = false;
+  });
+}
+// what was typed in the sign-up form, kept while going to the code and back (null: nothing yet)
+let signupDraft = null;
+// how the codes come: 'email', or 'log' (a test server writes them in its window)
+let codeDelivery = null;
+// when the last code was sent (for "send it again")
+let codeSentAt = 0;
+
+// A groups server's address from what was typed: ws:// or wss://, ending in /groups; throws when it can't be one
+function normalizeServer(text) {
+  let s = String(text || '').trim();
+  if (!s) throw new Error('Type the groups server\'s address (the app\'s owner gives it)');
+  if (/^https?:\/\//i.test(s)) s = s.replace(/^http/i, 'ws');
+  else if (!/^wss?:\/\//i.test(s)) s = `wss://${s}`;
+  let url;
+  try {
+    url = new URL(s);
+  } catch (error) {
+    throw new Error('That server address looks wrong (e.g. wss://example.com/groups)');
+  }
+  if (!url.hostname || /\s/.test(s)) throw new Error('That server address looks wrong (e.g. wss://example.com/groups)');
+  if (url.pathname === '/' || !url.pathname) url.pathname = '/groups';
+  return url.toString().replace(/\/$/, '');
+}
+
+function rememberServer(server) {
+  try {
+    localStorage.setItem('group-server', server);
+  } catch (error) {
+    void 0;
+  }
+}
+
+// Whether a groups server answers there: {ok, reason}
+async function probeServer(server) {
+  let base;
+  try {
+    base = normalizeServer(server).replace(/^ws/, 'http');
+  } catch (error) {
+    return {ok: false, reason: 'No groups server is set: add its address below'};
+  }
+  try {
+    const res = await fetch(`${base}/api/me`, {signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined});
+    const data = await res.json().catch(() => null);
+    // (no session: "log in again" - a Dotpath server; then what kind it is)
+    if (res.status === 401 && data && data.error) {
+      const info = await fetch(`${base}/api/info`).then((r) => (r.ok ? r.json() : {}), () => ({}));
+      return {ok: true, info};
+    }
+    return {ok: false, reason: res.status === 404 || !data ? 'There is no groups server at this address' : `The groups server answered ${res.status}`};
+  } catch (error) {
+    return {ok: false, reason: isOffline() ? 'No internet: groups need a connection' : 'The groups server can\'t be reached (is it running?)'};
+  }
+}
+
+// A refusal or failure, said for a person
+function friendly(error) {
+  const m = String((error && error.message) || error);
+  if (/could not be reached|Failed to fetch|NetworkError|network/i.test(m)) return 'Can\'t reach the groups server. Check the internet, or the address under "Groups server".';
+  if (/said 404/.test(m)) return 'There is no groups server at that address: check "Groups server" above.';
+  if (/too many|wait/i.test(m) && error.status === 429) return m.charAt(0).toUpperCase() + m.slice(1);
+  return m.charAt(0).toUpperCase() + m.slice(1);
 }
 
 // The pictures to choose from (emoji, or a photo): {box, value()}
@@ -4288,10 +5605,10 @@ function facePicker(current) {
       avatar = f;
       draw();
     }}, f));
-    box.append(el('button', {type: 'button', class: /^data:/.test(avatar) ? 'sel' : '', 'aria-label': 'A photo', onclick: () => pickPhoto((url) => {
+    box.prepend(el('button', {type: 'button', class: `photo${/^data:/.test(avatar) ? ' sel' : ''}`, 'aria-label': 'Choose a photo from your phone', onclick: () => pickPhoto((url) => {
       avatar = url;
       draw();
-    })}, /^data:/.test(avatar) ? el('img', {src: avatar, alt: ''}) : icon('camera')));
+    })}, /^data:/.test(avatar) ? el('img', {src: avatar, alt: ''}) : icon('camera'), el('span', {}, /^data:/.test(avatar) ? 'Change photo' : 'Choose a photo')));
   };
   draw();
   return {box, value: () => avatar};
@@ -4305,7 +5622,7 @@ function profileSheet() {
   const bio = el('input', {type: 'text', maxlength: '300', placeholder: 'A few words about you', 'aria-label': 'Bio'});
   bio.value = user.bio || '';
   const picture = facePicker(user.picture);
-  const form = el('form', {class: 'grform'}, username, picture.box, bio, el('small', {}, `Email: ${user.email}`),
+  const form = el('form', {class: 'grform'}, el('small', {}, 'Your picture: a photo from your phone, or an emoji'), picture.box, username, bio, el('small', {}, `Email: ${user.email}`),
     el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, 'Save')));
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -4330,11 +5647,15 @@ function pickPhoto(done) {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
+      // its middle, square, 256 px: sharp on any screen, and small enough for the account (under 60 KB)
       const side = Math.min(img.width, img.height);
-      const canvas = el('canvas', {width: '96', height: '96'});
-      canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 96, 96);
+      const canvas = el('canvas', {width: '256', height: '256'});
+      canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
       URL.revokeObjectURL(url);
-      done(canvas.toDataURL('image/jpeg', 0.8));
+      let quality = 0.85;
+      let data = canvas.toDataURL('image/jpeg', quality);
+      while (data.length > 58000 && quality > 0.3) data = canvas.toDataURL('image/jpeg', (quality -= 0.15));
+      done(data);
     };
     img.onerror = () => say('That picture couldn\'t be read');
     img.src = url;
@@ -4365,14 +5686,22 @@ function renderGroupPanel() {
   if (groupPanel === 'invite') return inviteForm(panel, entry);
   // us: sharing where we are, and how we look
   panel.append(el('div', {class: 'gme'}, switchRow('Share my location live', 'Your groups see you move, and the route you follow', !!state.sharing, (on) => setSharing(on))));
-  if (g.admin) panel.append(el('div', {class: 'buttons', style: 'margin-top:10px'}, el('button', {type: 'button', class: 'primary', onclick: () => {
+  // (the admin, and anyone in the chat)
+  if ((g.admin || g.inChat) && !entry.dm) panel.append(el('div', {class: 'buttons', style: 'margin-top:10px'}, el('button', {type: 'button', class: 'primary', onclick: () => {
     groupPanel = 'invite';
     renderGroupPanel();
   }}, icon('userplus'), 'Invite people')));
   const row = (m) => {
-    const where = m.position && m.id !== g.you ? `${me ? `${formatKm(distanceKm(me, m.position))} away` : 'on the map'} · ${ago(m.position.at)}` : m.id === g.you ? 'you' : m.online ? 'online' : 'offline';
+    const where = m.position && m.id !== g.you ? `${me ? `${formatKm(distanceKm(me, m.position))} away` : 'on the map'} · ${ago(m.position.at)}` : m.id === g.you ? 'you' : lastActive(m);
     const box = el('div', {class: 'gperson'}, face(m, `gav${m.online ? ' on' : ''}`),
-      el('div', {class: 'text'}, el('b', {}, m.name, m.admin ? icon('crown') : null), el('small', {}, m.bio ? `${where} · ${m.bio}` : where)));
+      el('div', {class: 'text'}, el('b', {}, m.name, m.admin ? icon('crown') : null), m.thought ? el('span', {class: 'gthought'}, `${m.thought.mood || '💭'} ${m.thought.text}`) : null,
+        el('small', {}, m.bio ? `${where} · ${m.bio}` : where)));
+    // a message to them alone
+    if (g.inChat && m.inChat && m.id !== g.you) box.append(el('button', {type: 'button', 'aria-label': `Message ${m.name} privately`, onclick: () => {
+      groupPanel = null;
+      renderGroupPanel();
+      startPrivate(entry, m);
+    }}, icon('chat')));
     if (m.position && m.id !== g.you) box.append(el('button', {type: 'button', 'aria-label': `Show ${m.name} on the map`, onclick: () => {
       $('groups').hidden = true;
       goTo(m.position.lat, m.position.lon, Math.max(state.zoom, 15));
@@ -4394,8 +5723,9 @@ function renderGroupPanel() {
   panel.append(el('h4', {}, `In the chat · ${inChat.length}`), ...inChat.map(row));
   // (those not in the chat are not listed there; the admin sees them, and those invited not yet come)
   if (g.admin && outside.length) panel.append(el('h4', {}, `Sharing only, not in the chat · ${outside.length}`), ...outside.map(row));
-  if (g.admin) {
-    const waiting = g.members.filter((m) => !m.joined);
+  // the invitations not used yet: all of them for the admin, one's own for the others
+  {
+    const waiting = g.members.filter((m) => !m.joined && m.code);
     if (waiting.length) {
       panel.append(el('h4', {}, `Invited · ${waiting.length}`), ...waiting.map((m) => el('div', {class: 'gperson'}, face(m),
         el('div', {class: 'text'}, el('b', {}, m.name), el('small', {}, `${m.email}${m.phone ? ` · ${m.phone}` : ''} · code ${m.code}`)),
@@ -4419,16 +5749,27 @@ function renderGroupPanel() {
 // to send it by SMS too, if wanted; it goes by the phone's own email or SMS app, with a link that opens Dotpath on it
 function inviteForm(panel, entry) {
   const name = el('input', {type: 'text', placeholder: 'Their name', maxlength: '40', 'aria-label': 'Their name'});
-  const email = el('input', {type: 'email', placeholder: 'Their email', 'aria-label': 'Their email', autocomplete: 'off'});
+  const email = el('input', {type: 'email', placeholder: serverInfo.openAccounts ? 'Their email (optional on this test server)' : 'Their email', 'aria-label': 'Their email', autocomplete: 'off'});
   const country = el('select', {'aria-label': 'Country code'});
-  const iso = DialCodes.guess(navigator.language);
+  // the code chosen last time, else the phone's country (from its time zone, then its language)
+  let zone = null;
+  try {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch (error) {
+    void 0;
+  }
+  const kept = localStorage.getItem('dial-country');
+  const iso = DialCodes.COUNTRIES.some((c) => c.iso === kept) ? kept : DialCodes.guess(navigator.language, 'GH', zone);
   for (const c of DialCodes.COUNTRIES) {
     const option = el('option', {value: c.iso}, `${DialCodes.flag(c.iso)} +${c.code} ${c.name}`);
     if (c.iso === iso) option.selected = true;
     country.append(option);
   }
+  country.onchange = () => localStorage.setItem('dial-country', country.value);
   const number = el('input', {type: 'tel', placeholder: 'Phone (optional)', 'aria-label': 'Phone number, optional', autocomplete: 'off'});
+  // (only the admin invites someone to share without chatting)
   const chat = switchRow('In the chat too', 'Off: they share where they are and guide, without seeing the chat', true, () => null);
+  if (!entry.group.admin) chat.hidden = true;
   const form = el('form', {class: 'grform', id: 'inviteform'}, el('h3', {}, el('span', {class: 'hicon'}, icon('userplus')), `Invite to ${entry.name}`), name, email,
     el('small', {}, 'To send it by SMS too:'), el('div', {class: 'phone'}, country, number));
   // the phone's contacts, where the browser can open them (Chrome on Android)
@@ -4446,11 +5787,15 @@ function inviteForm(panel, entry) {
     }}, icon('contacts'), 'From my contacts'));
   }
   form.append(chat, el('div', {class: 'buttons'}, el('button', {type: 'submit', class: 'primary'}, icon('send'), 'Invite')));
-  form.onsubmit = (e) => {
+  form.onsubmit = async (e) => {
     e.preventDefault();
     if (!name.value.trim()) return say('Their name first');
+    // (the server's addresses asked again: a public link may have come since Groups opened)
+    serverInfoAsked = false;
+    await ensureServerInfo();
     const address = email.value.trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) return say('Their email is needed, and that one looks wrong', 5000);
+    // (a test server invites by name alone)
+    if (!(serverInfo.openAccounts && !address) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) return say('Their email is needed, and that one looks wrong', 5000);
     let phone = '';
     if (number.value.trim()) {
       phone = DialCodes.international(number.value, country.value);
@@ -4469,7 +5814,12 @@ function inviteForm(panel, entry) {
 
 // The invitation's words and link, sent by SMS or email (by the phone's apps), or shared another way
 function sendInvitation(entry, member, sending) {
-  const link = `${location.origin}${location.pathname}?join=${member.code}&gs=${encodeURIComponent(entry.server)}`;
+  // (the public link when there is one; else, opened here as localhost, this computer's address on the Wi-Fi, so
+  // another phone can open it)
+  const shared = serverInfo.lan && (/^https:/.test(serverInfo.lan) || /^(localhost|127\.)/.test(location.hostname)) ? serverInfo.lan : null;
+  const origin = shared ? shared.replace(/\/+$/, '') : `${location.origin}${location.pathname}`.replace(/\/+$/, '');
+  const server = shared ? `${shared.replace(/^http/, 'ws').replace(/\/+$/, '')}/groups` : entry.server;
+  const link = `${origin}/?join=${member.code}&gs=${encodeURIComponent(server)}`;
   const mine = groupMe();
   const text = `${mine.name || 'A friend'} invites you to "${entry.name}" on Dotpath: see each other on the map, chat and find the way together. Open ${link} (code ${member.code})`;
   const sms = `sms:${member.phone || ''}?body=${encodeURIComponent(text)}`;
@@ -4489,8 +5839,8 @@ function sendInvitation(entry, member, sending) {
         else copy();
       }}, icon('share'), 'Share'),
       el('button', {type: 'button', onclick: copy}, icon('copy'), 'Copy')));
-  // (straight into the messages or email app, as asked)
-  if (sending && !debug) location.href = sending.how === 'sms' ? sms : mail;
+  // (the person chooses how to send it on the card: jumping into the messages app by itself left Dotpath behind)
+  void sending;
 }
 
 // ---- the message bar: words, emoji, files, voice and video notes; replying, editing, writing privately ----
@@ -4507,7 +5857,7 @@ function updateBar2() {
     $('grsend').dataset.picture = picture;
     $('grsend').textContent = '';
     $('grsend').append(icon(picture));
-    $('grsend').setAttribute('aria-label', picture === 'mic' ? 'Hold to record a voice note' : picture === 'check' ? 'Save the change' : 'Send');
+    $('grsend').setAttribute('aria-label', picture === 'mic' ? 'Swipe up to record a voice note' : picture === 'check' ? 'Save the change' : 'Send');
   }
   const box = $('grtext');
   box.style.height = '44px';
@@ -4621,6 +5971,27 @@ const EMOJI_SETS = {
   '🚗': '🚗 🚕 🚙 🚌 🚎 🏎️ 🚓 🚑 🚒 🚐 🛻 🚚 🚛 🚜 🏍️ 🛵 🚲 🛴 🚨 🚦 🚧 ⛽ 🛣️ 🗺️ 🧭 📍 🚩 🏁 ✈️ 🚁 ⛵ 🚤 🚢 🚆 🚉 🏠 🏡 🏢 🏫 🏥 🏦 🏨 🏪 ⛪ 🕌 🏟️ 🏖️ ⛰️ 🌋 🏕️',
   '⚽': '⚽ 🏀 🏈 ⚾ 🎾 🏐 🏉 🎱 🏓 🏸 🥊 🎯 🎮 🎲 🎉 🎊 🎈 🎁 🏆 🥇 🎵 🎶 🎤 🎧 🎸 🥁 📷 📱 💻 ⌚ 📞 🔋 💡 🔦 📚 📖 ✏️ 📝 📅 📌 📎 🔑 🔒 💼 💰 💳 🧾 ✉️ 📦',
 };
+// the last two tabs: every emoji the phone has, and the flags (found once, then kept for this browser)
+EMOJI_SETS['🔣'] = null;
+EMOJI_SETS['🏁'] = null;
+const allEmojis = {};
+function emojisOf(tab) {
+  if (allEmojis[tab]) return allEmojis[tab];
+  const key = `emoji-${tab === '🏁' ? 'flags' : 'all'}`;
+  try {
+    const kept = JSON.parse(localStorage.getItem(key) || 'null');
+    if (kept && kept.browser === navigator.userAgent && Array.isArray(kept.list)) return (allEmojis[tab] = kept.list);
+  } catch (error) {
+    void 0;
+  }
+  const list = EmojiCatalog.drawable(tab === '🏁' ? EmojiCatalog.flags(DialCodes.COUNTRIES.map((c) => c.iso)) : EmojiCatalog.candidates());
+  try {
+    localStorage.setItem(key, JSON.stringify({browser: navigator.userAgent, list}));
+  } catch (error) {
+    void 0;
+  }
+  return (allEmojis[tab] = list);
+}
 let emojiTab = '😀';
 function recentEmojis() {
   try {
@@ -4728,9 +6099,9 @@ function showEmojis(tab = emojiTab) {
   emojiTab = tab;
   $('gretabs').textContent = '';
   for (const key of Object.keys(EMOJI_SETS)) {
-    $('gretabs').append(el('button', {type: 'button', class: key === tab ? 'sel' : '', 'aria-label': key === '🕘' ? 'Recent' : key, onclick: () => showEmojis(key)}, key));
+    $('gretabs').append(el('button', {type: 'button', class: key === tab ? 'sel' : '', 'aria-label': {'🕘': 'Recent', '🔣': 'All the emoji of this phone', '🏁': 'Flags'}[key] || key, onclick: () => showEmojis(key)}, key));
   }
-  const list = tab === '🕘' ? recentEmojis() : EMOJI_SETS[tab].split(' ');
+  const list = tab === '🕘' ? recentEmojis() : EMOJI_SETS[tab] === null ? emojisOf(tab) : EMOJI_SETS[tab].split(' ');
   if (!list.length) grid.append(el('small', {}, 'The emoji you use come here'));
   for (const emoji of list) {
     grid.append(el('button', {type: 'button', onclick: () => {
@@ -4962,7 +6333,7 @@ for (const button of $('grattach').querySelectorAll('[data-do]')) {
     if (['file', 'camera', 'gallery', 'audio'].includes(what)) return pickToSend(what);
     const p = what === 'here' ? me : {lat: state.lat, lon: state.lon};
     if (!p) {
-      if (!watching) $('locate').onclick();
+      if (!watching) locateMe();
       return say('Finding your position first: try again in a moment');
     }
     groupLink.say(groupOpen, Object.assign({text: `📍 ${what === 'here' ? 'I am here' : 'Here'}: ${PlusCode.encode(p.lat, p.lon)} (${p.lat.toFixed(5)}, ${p.lon.toFixed(5)})`}, addressed()));
@@ -5074,7 +6445,9 @@ async function startRecording() {
   } catch (error) {
     if (recording === holding) recording = null;
     holdAt = null;
+    // (the recording bar, swiped up, goes: back to the message bar)
     $('grrec').hidden = true;
+    $('grlocked').hidden = true;
     $('grbar').hidden = false;
     return say(error.name === 'NotAllowedError' ? 'The microphone isn\'t allowed: allow it in the browser\'s site settings' : 'No microphone was found', 7000);
   }
@@ -5154,7 +6527,7 @@ function finishRecording(send) {
     rec.stream.getTracks().forEach((t) => t.stop());
     if (rec.audio) rec.audio.close().catch(() => null);
     if (!send) return;
-    if (seconds < 0.8) return say('Too short: hold the microphone while you speak');
+    if (seconds < 0.8) return say('Too short: record a little longer');
     const type = rec.recorder.mimeType || 'audio/webm';
     const blob = new Blob(rec.parts, {type});
     // the shape in 40 bars
@@ -5174,7 +6547,7 @@ function finishRecording(send) {
   else rec.recorder.onstop();
 }
 
-// the microphone: held to record, let go to send; moved left to cancel, up to lock
+// the microphone: swiped up, it records (hands free); the send arrow at its place sends it, the bin drops it
 let holdAt = null;
 $('grsend').addEventListener('pointerdown', (e) => {
   if ($('grsend').dataset.picture !== 'mic') return;
@@ -5185,47 +6558,35 @@ $('grsend').addEventListener('pointerdown', (e) => {
     void 0;
   }
   holdAt = {x: e.clientX, y: e.clientY, at: Date.now()};
-  $('grrec').hidden = false;
-  $('grrec').classList.remove('locking');
-  $('grrectime').textContent = '0:00';
-  $('grrec').querySelector('.rpill').style.transform = '';
-  closeDrawers();
-  startRecording();
 });
 $('grsend').addEventListener('pointermove', (e) => {
-  if (!holdAt || !recording) return;
-  const dx = e.clientX - holdAt.x;
-  const dy = e.clientY - holdAt.y;
-  $('grrec').querySelector('.rpill').style.transform = `translateX(${Math.min(0, dx) / 3}px)`;
-  $('grrec').classList.toggle('locking', dy < -40);
-  if (dx < -110) {
-    holdAt = null;
-    finishRecording(false);
-    say('Recording cancelled');
-  } else if (dy < -80) {
-    // locked: the hands are free
-    holdAt = null;
-    recording.locked = true;
-    $('grrec').hidden = true;
-    $('grbar').hidden = true;
-    $('grlocked').hidden = false;
-    $('grlocked').classList.remove('paused');
-    $('grrecplay').hidden = true;
-  }
+  if (!holdAt) return;
+  if (holdAt.y - e.clientY < 40) return;
+  holdAt = null;
+  startSwipedRecording();
 });
+// Records at once, in the bar with the bin, the time, pause and the send arrow
+function startSwipedRecording() {
+  closeDrawers();
+  startRecording();
+  if (!recording) return;
+  recording.locked = true;
+  $('grrec').hidden = true;
+  $('grbar').hidden = true;
+  $('grlocked').hidden = false;
+  $('grlocked').classList.remove('paused');
+  $('grrecplay').hidden = true;
+  $('grlocktime').textContent = '0:00';
+}
 const letGo = () => {
   if (!holdAt) return;
-  const quick = Date.now() - holdAt.at < 350;
   holdAt = null;
-  if (recording && recording.locked) return;
-  if (quick) {
-    finishRecording(false);
-    return say('Hold the microphone to record; let go to send');
-  }
-  finishRecording(true);
+  say('Swipe the microphone up to record a voice note', 4000);
 };
 $('grsend').addEventListener('pointerup', letGo);
-$('grsend').addEventListener('pointercancel', letGo);
+$('grsend').addEventListener('pointercancel', () => {
+  holdAt = null;
+});
 $('grsend').addEventListener('click', (e) => {
   // (the microphone is held, not clicked)
   if ($('grsend').dataset.picture === 'mic') e.preventDefault();
@@ -5536,7 +6897,7 @@ function renderArchives() {
     el('button', {type: 'button', class: archive.recording ? 'on' : '', onclick: () => {
       const on = !archive.recording;
       archives.setRecording(archive.id, on);
-      if (on && !watching) $('locate').onclick();
+      if (on) watchPosition();
       say(on ? `Recording the way you travel into "${archive.name}"` : 'Stopped recording the way');
       renderArchives();
     }}, icon('track'), archive.recording ? 'Recording…' : 'Record the trip'),
@@ -6013,7 +7374,20 @@ function openPicker(select, button) {
   panel.style.width = `${width}px`;
   panel.style.left = `${Math.max(12, Math.min(W - width - 12, box.right - width))}px`;
   panel.style.maxHeight = `${height}px`;
-  if (below >= Math.min(height, 260) || below >= above) panel.style.top = `${box.bottom + 6}px`;
+  if (panel.querySelector('input')) {
+    // a list to search: the keyboard comes up for it, so it stands at the top of the screen, as tall as the room
+    // above the keyboard leaves (the country codes)
+    panel.style.left = '12px';
+    panel.style.width = `${W - 24}px`;
+    panel.style.top = 'calc(12px + env(safe-area-inset-top))';
+    const fitList = () => {
+      const room = (window.visualViewport ? window.visualViewport.height : window.innerHeight) - 24;
+      panel.style.maxHeight = `${Math.max(160, room)}px`;
+    };
+    fitList();
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', fitList);
+    layer.fit = fitList;
+  } else if (below >= Math.min(height, 260) || below >= above) panel.style.top = `${box.bottom + 6}px`;
   else panel.style.bottom = `${H - box.top + 6}px`;
   const chosen = list.querySelector('.sel');
   if (chosen) chosen.scrollIntoView({block: 'center'});
@@ -6021,7 +7395,9 @@ function openPicker(select, button) {
 
 function closePicker() {
   const layer = document.getElementById('picker');
-  if (layer) layer.remove();
+  if (!layer) return;
+  if (layer.fit && window.visualViewport) window.visualViewport.removeEventListener('resize', layer.fit);
+  layer.remove();
 }
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closePicker();

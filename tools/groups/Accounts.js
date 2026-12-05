@@ -20,9 +20,11 @@ function refuse(message, status = 400) {
 }
 
 class Accounts {
-  // mail(to, subject, text): sends an email (resolves when sent); onChange(): something to keep changed
-  constructor({mail, onChange = () => null} = {}) {
+  // mail(to, subject, text): sends an email (resolves when sent); onChange(): something to keep changed;
+  // delivery: 'email', or 'log' when the codes are only written in the server's window (a test server)
+  constructor({mail, onChange = () => null, delivery = 'email'} = {}) {
     this.mail = mail;
+    this.delivery = delivery;
     this.onChange = onChange;
     this.byId = new Map();
     this.byEmail = new Map();
@@ -102,7 +104,7 @@ class Accounts {
     this.byId.set(account.id, account);
     this.byEmail.set(address, account);
     await this._sendCode(account, 'verify');
-    return {email: address};
+    return {email: address, delivery: this.delivery};
   }
 
   _nameTaken(name, except) {
@@ -141,6 +143,26 @@ class Accounts {
     account.code = null;
   }
 
+  // A test server's way in (open accounts): a username only, no email, password or code. The same name logs in to
+  // the same account again; gives a session. Only for testing - anyone can be anyone.
+  async quick({username, picture, bio}) {
+    const name = Accounts.username(username);
+    const slug = name.toLowerCase().normalize('NFKD').replace(/[^\w]+/g, '.').replace(/^\.+|\.+$/g, '') || 'someone';
+    const address = `${slug}@test.local`;
+    let account = this.byEmail.get(address);
+    if (!account) {
+      if (this._nameTaken(name, null)) refuse('this username is taken', 409);
+      const salt = crypto.randomBytes(16).toString('hex');
+      account = {id: crypto.randomBytes(8).toString('hex'), email: address, username: name, salt, hash: await hash(crypto.randomBytes(16).toString('hex'), salt),
+        picture: Accounts.picture(picture), bio: String(bio || '').trim().slice(0, 300), verified: true, created: new Date().toISOString(), code: null, quick: true};
+      this.byId.set(account.id, account);
+      this.byEmail.set(address, account);
+    } else if (picture !== undefined) {
+      account.picture = Accounts.picture(picture);
+    }
+    return this._session(account);
+  }
+
   // Verifies the email with its code; gives a session
   verify({email, code}) {
     const account = this.byEmail.get(Accounts.email(email));
@@ -155,9 +177,9 @@ class Accounts {
   // Sends the verification code again
   async resend({email}) {
     const account = this.byEmail.get(Accounts.email(email));
-    if (!account || account.verified) return {};
+    if (!account || account.verified) return {delivery: this.delivery};
     await this._sendCode(account, 'verify');
-    return {};
+    return {delivery: this.delivery};
   }
 
   // Logs in; gives a session (an account not verified yet gets a new code instead)
@@ -183,7 +205,7 @@ class Accounts {
   async forgot({email}) {
     const account = this.byEmail.get(Accounts.email(email));
     if (account && account.verified) await this._sendCode(account, 'reset');
-    return {};
+    return {delivery: this.delivery};
   }
 
   // A new password, with the code; every other session ends
@@ -222,8 +244,23 @@ class Accounts {
     this.onChange();
   }
 
-  // Changes the username, picture or bio
-  update(account, {username, picture, bio}) {
+  // A thought: a few words shown with the name for 1 hour to a week ({text, hours, mood}); none when empty
+  static thought(value) {
+    const text = String((value && value.text) || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (!text) return null;
+    const hours = Math.max(1, Math.min(168, Math.round(+value.hours) || 24));
+    // (its mood: an emoji)
+    const mood = String(value.mood || '').trim();
+    return Object.assign({text, until: Date.now() + hours * 3600000}, mood && mood.length <= 8 && !/[\w<>&"]/.test(mood) ? {mood} : {});
+  }
+
+  // The thought, while it lasts
+  static liveThought(account) {
+    return account.thought && account.thought.until > Date.now() ? account.thought : null;
+  }
+
+  // Changes the username, picture, bio or thought
+  update(account, {username, picture, bio, thought}) {
     if (username !== undefined) {
       const name = Accounts.username(username);
       if (this._nameTaken(name, account)) refuse('this username is taken', 409);
@@ -231,13 +268,14 @@ class Accounts {
     }
     if (picture !== undefined) account.picture = Accounts.picture(picture);
     if (bio !== undefined) account.bio = String(bio || '').trim().slice(0, 300);
+    if (thought !== undefined) account.thought = Accounts.thought(thought);
     this.onChange();
     return Accounts.public(account, true);
   }
 
   // What others see of an account (own: its email too)
   static public(account, own = false) {
-    const out = {id: account.id, username: account.username, picture: account.picture, bio: account.bio};
+    const out = {id: account.id, username: account.username, picture: account.picture, bio: account.bio, thought: Accounts.liveThought(account)};
     if (own) out.email = account.email;
     return out;
   }
