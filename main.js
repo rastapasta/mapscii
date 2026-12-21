@@ -45,6 +45,11 @@ const argv = require('yargs')
     default: config.useBraille,
     type: 'boolean',
   })
+  .option('visual-rtl', {
+    description: 'Shape and reorder RTL labels for terminals without BiDi support (Node.js 18+)',
+    default: config.visualRtl,
+    type: 'boolean',
+  })
   .option('headless', {
     alias: 'H',
     description: 'Activate headless mode',
@@ -66,7 +71,18 @@ const argv = require('yargs')
   .strict()
   .argv;
 
+if (argv.visualRtl) {
+  try {
+    if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('Unsupported Node.js version');
+    require('bidi-shaper');
+  } catch (error) {
+    console.error('--visual-rtl requires Node.js 18+ and the optional bidi-shaper dependency.');
+    process.exit(1);
+  }
+}
+
 const options = {
+  visualRtl: argv.visualRtl,
   initialLat: argv.latitude,
   initialLon: argv.longitude,
   initialZoom: argv.zoom,

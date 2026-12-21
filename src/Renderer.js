@@ -210,7 +210,9 @@ class Renderer {
       }
       case 'symbol': {
         const genericSymbol = config.poiMarker;
-        const text = feature.label || config.poiMarker;
+        const logicalText = feature.label || config.poiMarker;
+        // Reorder before measuring and painting the label, not the complete terminal frame.
+        const text = config.visualRtl ? require('bidi-shaper').render(logicalText) : logicalText;
         
         if (this._seen[text] && !genericSymbol) {
           return false;

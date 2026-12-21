@@ -60,6 +60,17 @@ This is pretty simple too.
 mapscii
 ```
 
+### Right-to-left labels
+
+For terminals that draw text from left to right without Unicode bidirectional
+rendering (such as Windows Terminal), use:
+
+    mapscii --visual-rtl
+
+This shapes Arabic-script letters and reorders mixed-direction labels before
+drawing them. It requires Node.js 18+ and the optional `bidi-shaper` dependency.
+Leave the option off in terminals that already handle bidirectional text.
+
 ## Keyboard shortcuts
 
 * Arrows **up**, **down**, **left**, **right** to scroll around

@@ -48,5 +48,8 @@
     "eslint": "^7.8.1",
     "eslint-plugin-jest": "^24.0.0",
     "jest": "^26.4.2"
+  },
+  "optionalDependencies": {
+    "bidi-shaper": "0.1.2"
   }
 }
