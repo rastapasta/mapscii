@@ -23,6 +23,7 @@ module.exports = {
   simplifyPolylines: false,
 
   useBraille: true,
+  visualRtl: false,
 
   // Downloaded files get persisted in ~/.mapscii
   persistDownloadedTiles: true,
