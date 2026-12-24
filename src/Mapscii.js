@@ -587,9 +587,18 @@ class Mapscii {
         this._stopFollowing();
         this.moveBy(-6/Math.pow(2, this.zoom), 0);
         break;
-      case 'c':
+      case 'c': {
+        // (a held key repeats: it switches on a new press only, not on the repeats that follow - upstream issue
+        // #33; the first repeat comes about half a second after the press)
+        const repeat = Date.now() - (this.brailleKeyAt || 0) < 700;
+        this.brailleKeyAt = Date.now();
+        if (repeat) {
+          draw = false;
+          break;
+        }
         config.useBraille = !config.useBraille;
         break;
+      }
       case 'f':
         if (!this.gps) {
           draw = false;
@@ -1355,7 +1364,9 @@ class Mapscii {
         this.notify(this._getFooter());
         this._checkSparse();
       }).catch(() => {
-        this.notify('renderer is busy');
+        // (still drawing the frame before: this view comes as soon as it is done, instead of being dropped with
+        // "renderer is busy" - upstream issue #50)
+        setTimeout(() => this._draw(), 20);
       });
     }, wait);
   }

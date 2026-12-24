@@ -1,9 +1,9 @@
 module.exports = {
   language: 'en',
 
-  // TODO: adapt to osm2vectortiles successor openmaptiles v3)
-  // mapscii.me hosts the last available version, 2016-06-20
-  source: 'https://mapscii.me/',
+  // current OpenStreetMap data from OpenFreeMap (OpenMapTiles schema). mapscii.me, the old default, has the last
+  // osm2vectortiles data (2016-06-20) and empty tiles in many places; it stays as --tile_source mapscii
+  source: 'https://tiles.openfreemap.org/planet',
 
   // sources by name, e.g. --tile_source openfreemap
   sources: {
